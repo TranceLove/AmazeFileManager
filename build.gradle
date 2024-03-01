@@ -1,5 +1,14 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 buildscript {
+    ext {
+        integrationTests = [
+                sshServerStarted: false,
+                smbServerStarted: false,
+                ftpServerStarted: false,
+                hasMaestroTests: false,
+                hasRobolectricTests: false
+        ]
+    }
     repositories {
         google()
         maven {
@@ -21,6 +30,8 @@ plugins {
     id "com.diffplug.spotless" version "8.9.0"
     id "com.google.devtools.ksp" version "2.2.20-2.0.4" apply false
 }
+
+apply from: 'gradle/jacoco-project.gradle'
 
 allprojects {
     repositories {
@@ -123,6 +134,15 @@ subprojects {
             }
             tasks.withType(Test).configureEach {
                 it.dependsOn fetchRobolectricDependencies
+            }
+        }
+        if (project.plugins.hasPlugin("jacoco-android")){
+            android {
+                testOptions.unitTests.all {
+                    jacoco {
+                        excludes = ['jdk.internal.*']
+                    }
+                }
             }
         }
         dependencies {
