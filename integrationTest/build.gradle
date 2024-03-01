@@ -4,22 +4,20 @@ import org.yaml.snakeyaml.Yaml
 
 import java.security.SecureRandom
 
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+apply plugin: "com.mxalbert.gradle.jacoco-android"
+
 buildscript {
     ext {
         serverContainer = "$rootDir/target/tmp-server-container"
     }
 }
 
-plugins {
-    id "com.android.library"
-    id "kotlin-android"
-    id "com.hiya.jacoco-android"
-}
-
 android {
     namespace "com.amaze.filemanager.integrationTest"
 
-    compileSdk libs.versions.compileSdk.get().toInteger()
+    compileSdkVersion libs.versions.compileSdk.get().toInteger()
 
     defaultConfig {
         minSdkVersion libs.versions.minSdk.get().toInteger()
@@ -53,12 +51,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_11
-        targetCompatibility JavaVersion.VERSION_11
-    }
-
-    kotlinOptions {
-        jvmTarget = '11'
+        sourceCompatibility JavaVersion.toVersion(libs.versions.jvmTarget.get().toInteger())
+        targetCompatibility JavaVersion.toVersion(libs.versions.jvmTarget.get().toInteger())
     }
 
     testOptions {
@@ -67,16 +61,13 @@ android {
             returnDefaultValues = true
         }
     }
-
-    sourceSets {
-        test.java.srcDirs += '../testShared/src/test/java'
-    }
 }
 
 dependencies {
     implementation project(":app")
     implementation project(":file_operations")
 
+    testImplementation project(":testShared")
     testImplementation libs.junit
     testImplementation libs.robolectric//tests android interaction
     testImplementation libs.robolectric.shadows.httpclient//tests android interaction
@@ -162,5 +153,5 @@ for (containerName in containers) {
 }
 
 kotlin {
-    jvmToolchain(11)
+    jvmToolchain(libs.versions.jvmTarget.get().toInteger())
 }

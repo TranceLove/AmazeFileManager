@@ -15,7 +15,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowStorageManager
-import java.net.Inet4Address
 
 @RunWith(AndroidJUnit4::class)
 @Config(
@@ -38,7 +37,7 @@ class HybridFileSshIntegrationTest {
     fun testConnect() {
         assertEquals(2, 1+1)
 
-        val f = HybridFile(OpenMode.SFTP, "ssh://airwave:tr604d3zp@192.168.191.191:6845/home/airwave/.bashrc")
+        val f = HybridFile(OpenMode.SFTP, "ssh://test:test@localhost:2222/home/user/.bashrc")
         val b = f.getInputStream(InstrumentationRegistry.getInstrumentation().context)?.readBytes()
         assertNotNull(b)
 
