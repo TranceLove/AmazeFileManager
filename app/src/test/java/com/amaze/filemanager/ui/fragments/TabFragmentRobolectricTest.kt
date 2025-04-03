@@ -97,12 +97,10 @@ class TabFragmentRobolectricTest : AbstractMainActivityTestBase() {
     @Test
     fun testFragmentDetachmentAndStateSaving() {
         scenario.onActivity { activity ->
-            val tabFragment =
-                activity.supportFragmentManager
-                    .findFragmentById(R.id.content_frame) as TabFragment
+            val tabFragment = activity.getTabFragment()
 
             // detach fragment from FragmentManager
-            activity.supportFragmentManager.beginTransaction().apply {
+            tabFragment.childFragmentManager.beginTransaction().apply {
                 tabFragment.fragments.firstOrNull()?.let { detach(it) }
                 commit()
             }

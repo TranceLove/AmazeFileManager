@@ -28,7 +28,7 @@ import com.amaze.filemanager.ui.theme.AppTheme
 
 /** Created by rpiotaix on 17/10/16.  */
 open class BasicActivity : AppCompatActivity() {
-    private val appConfig: AppConfig
+    protected val appConfig: AppConfig
         get() = application as AppConfig
 
     val colorPreference: ColorPreferenceHelper

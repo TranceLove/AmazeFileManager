@@ -30,7 +30,7 @@ import android.os.Build.VERSION_CODES.P
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import com.amaze.filemanager.shadows.ShadowMultiDex
-import com.amaze.filemanager.test.ShadowTabHandler
+import com.amaze.filemanager.shadows.ShadowTabHandler
 import com.amaze.filemanager.ui.activities.AbstractMainActivityTestBase
 import com.amaze.filemanager.ui.activities.MainActivity
 import io.mockk.spyk

@@ -24,28 +24,7 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import androidx.preference.PreferenceManager
 import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_BOOKMARKS_ADDED
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_CHANGEPATHS
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_COLORED_NAVIGATION
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_COLORIZE_ICONS
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_DISABLE_PLAYER_INTENT_FILTERS
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_ENABLE_MARQUEE_FILENAME
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_NEED_TO_SET_HOME
 import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_ROOTMODE
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_ROOT_LEGACY_LISTING
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_DIVIDERS
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_FILE_SIZE
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_GOBACK_BUTTON
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_HEADERS
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_HIDDENFILES
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_LAST_MODIFIED
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_PERMISSIONS
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_SIDEBAR_FOLDERS
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_SIDEBAR_QUICKACCESSES
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_SHOW_THUMB
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_TEXTEDITOR_NEWSTACK
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_USE_CIRCULAR_IMAGES
-import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants.PREFERENCE_VIEW
 import com.amaze.filemanager.utils.PreferenceUtils
 
 /**
@@ -65,7 +44,7 @@ open class PreferenceActivity : BasicActivity() {
         get() = sharedPrefs
 
     val isRootExplorer: Boolean
-        get() = getBoolean(PREFERENCE_ROOTMODE)
+        get() = appConfig.getBoolean(PREFERENCE_ROOTMODE)
 
     val currentTab: Int
         get() =
@@ -75,38 +54,4 @@ open class PreferenceActivity : BasicActivity() {
                     PreferenceUtils.DEFAULT_CURRENT_TAB,
                 )
 
-    /**
-     * Convenience method to [SharedPreferences.getBoolean] for quickly getting user preference flags.
-     */
-    fun getBoolean(key: String): Boolean {
-        val defaultValue =
-            when (key) {
-                PREFERENCE_SHOW_PERMISSIONS,
-                PREFERENCE_SHOW_GOBACK_BUTTON,
-                PREFERENCE_SHOW_HIDDENFILES,
-                PREFERENCE_BOOKMARKS_ADDED,
-                PREFERENCE_ROOTMODE,
-                PREFERENCE_COLORED_NAVIGATION,
-                PREFERENCE_TEXTEDITOR_NEWSTACK,
-                PREFERENCE_CHANGEPATHS,
-                PREFERENCE_ROOT_LEGACY_LISTING,
-                PREFERENCE_DISABLE_PLAYER_INTENT_FILTERS,
-                -> false
-                PREFERENCE_SHOW_FILE_SIZE,
-                PREFERENCE_SHOW_DIVIDERS,
-                PREFERENCE_SHOW_HEADERS,
-                PREFERENCE_USE_CIRCULAR_IMAGES,
-                PREFERENCE_COLORIZE_ICONS,
-                PREFERENCE_SHOW_THUMB,
-                PREFERENCE_SHOW_SIDEBAR_QUICKACCESSES,
-                PREFERENCE_NEED_TO_SET_HOME,
-                PREFERENCE_SHOW_SIDEBAR_FOLDERS,
-                PREFERENCE_VIEW,
-                PREFERENCE_SHOW_LAST_MODIFIED,
-                PREFERENCE_ENABLE_MARQUEE_FILENAME,
-                -> true
-                else -> throw IllegalArgumentException("Please map '$key'")
-            }
-        return sharedPrefs.getBoolean(key, defaultValue)
-    }
 }

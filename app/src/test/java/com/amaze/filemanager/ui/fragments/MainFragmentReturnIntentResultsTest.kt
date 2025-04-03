@@ -33,8 +33,8 @@ import com.amaze.filemanager.R
 import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.shadows.ShadowMultiDex
 import com.amaze.filemanager.shadows.jcifs.smb.ShadowSmbFile
-import com.amaze.filemanager.test.ShadowPasswordUtil
-import com.amaze.filemanager.test.ShadowTabHandler
+import com.amaze.filemanager.shadows.ShadowPasswordUtil
+import com.amaze.filemanager.shadows.ShadowTabHandler
 import com.amaze.filemanager.ui.activities.MainActivity
 import com.amaze.filemanager.ui.fragments.MainFragmentReturnIntentResultsTest.Companion.TEST_AUDIO_PATH
 import io.reactivex.android.plugins.RxAndroidPlugins

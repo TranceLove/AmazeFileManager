@@ -18,7 +18,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-package com.amaze.filemanager.test
+package com.amaze.filemanager.shadows
 
 import android.os.Environment
 import com.amaze.filemanager.database.TabHandler

@@ -30,16 +30,13 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.afollestad.materialdialogs.DialogAction;
 import com.afollestad.materialdialogs.MaterialDialog;
 import com.amaze.filemanager.BuildConfig;
 import com.amaze.filemanager.R;
 import com.amaze.filemanager.adapters.data.StorageDirectoryParcelable;
-import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.database.CloudHandler;
+import com.amaze.filemanager.databinding.DrawerheaderBinding;
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode;
 import com.amaze.filemanager.fileoperations.filesystem.usb.SingletonUsbOtg;
 import com.amaze.filemanager.filesystem.HybridFile;
@@ -52,9 +49,7 @@ import com.amaze.filemanager.ui.activities.MainActivity;
 import com.amaze.filemanager.ui.activities.PreferencesActivity;
 import com.amaze.filemanager.ui.activities.UtilitiesAliasActivity;
 import com.amaze.filemanager.ui.dialogs.GeneralDialogCreation;
-import com.amaze.filemanager.ui.fragments.AppsListFragment;
 import com.amaze.filemanager.ui.fragments.CloudSheetFragment;
-import com.amaze.filemanager.ui.fragments.FtpServerFragment;
 import com.amaze.filemanager.ui.fragments.MainFragment;
 import com.amaze.filemanager.ui.fragments.preferencefragments.QuickAccessesPrefsFragment;
 import com.amaze.filemanager.ui.theme.AppTheme;
@@ -63,7 +58,6 @@ import com.amaze.filemanager.utils.BookSorter;
 import com.amaze.filemanager.utils.DataUtils;
 import com.amaze.filemanager.utils.OTGUtil;
 import com.amaze.filemanager.utils.PackageUtils;
-import com.amaze.filemanager.utils.ScreenUtils;
 import com.amaze.filemanager.utils.TinyDB;
 import com.amaze.filemanager.utils.Utils;
 import com.cloudrail.si.interfaces.CloudStorage;
@@ -84,27 +78,31 @@ import android.text.TextUtils;
 import android.text.format.Formatter;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.TextAppearanceSpan;
-import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
-import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.DrawableRes;
+import androidx.annotation.IdRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
+import androidx.appcompat.app.ActionBarDrawerToggle;
 import androidx.appcompat.widget.AppCompatImageButton;
 import androidx.appcompat.widget.AppCompatImageView;
 import androidx.appcompat.widget.AppCompatTextView;
 import androidx.drawerlayout.widget.DrawerLayout;
-import androidx.fragment.app.FragmentTransaction;
-import androidx.legacy.app.ActionBarDrawerToggle;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.navigation.NavController;
+import androidx.navigation.fragment.NavHostFragment;
+import androidx.navigation.ui.NavigationUI;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
 
@@ -116,47 +114,48 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       FOLDERS_GROUP = 3,
       QUICKACCESSES_GROUP = 4,
       LASTGROUP = 5;
+
   public static final int[] GROUPS = {
     STORAGES_GROUP, SERVERS_GROUP, CLOUDS_GROUP, FOLDERS_GROUP, QUICKACCESSES_GROUP, LASTGROUP
   };
 
   @NonNull private final MainActivity mainActivity;
-  private DataUtils dataUtils;
+  private final DataUtils dataUtils;
 
-  private ActionViewStateManager actionViewStateManager;
+  private final ActionViewStateManager actionViewStateManager;
   private volatile int phoneStorageCount =
       0; // number of storage available (internal/external/otg etc)
   private boolean isDrawerLocked = false;
-  private FragmentTransaction pending_fragmentTransaction;
+//  private FragmentTransaction pending_fragmentTransaction;
   private PendingPath pendingPath;
   private String firstPath = null, secondPath = null;
 
-  private DrawerLayout mDrawerLayout;
+  private final DrawerLayout drawerLayout;
   private ActionBarDrawerToggle mDrawerToggle;
-  private CustomNavigationView navView;
-  private RelativeLayout drawerHeaderParent;
-  private View drawerHeaderLayout, drawerHeaderView;
-  private AppCompatImageView donateImageView;
-  private AppCompatImageView telegramImageView;
-  private AppCompatImageView instagramImageView;
-  private AppCompatTextView appVersion;
+
+  private NavigationView navView;
+  private NavController navController;
+
+  private final RelativeLayout drawerHeaderParent;
+  private final AppCompatImageView donateImageView;
+  private final DrawerheaderBinding drawerHeaderBinding;
 
   /** Tablet is defined as 'width > 720dp' */
   private boolean isOnTablet = false;
 
   private Billing billing;
 
-  public Drawer(MainActivity mainActivity) {
+  public Drawer(@NonNull MainActivity mainActivity) {
     this.mainActivity = mainActivity;
     dataUtils = DataUtils.getInstance();
 
-    drawerHeaderLayout = mainActivity.getLayoutInflater().inflate(R.layout.drawerheader, null);
-    drawerHeaderParent = drawerHeaderLayout.findViewById(R.id.drawer_header_parent);
-    drawerHeaderView = drawerHeaderLayout.findViewById(R.id.drawer_header);
-    donateImageView = drawerHeaderLayout.findViewById(R.id.donate);
-    telegramImageView = drawerHeaderLayout.findViewById(R.id.telegram);
-    instagramImageView = drawerHeaderLayout.findViewById(R.id.instagram);
-    appVersion = drawerHeaderLayout.findViewById(R.id.app_version);
+    drawerHeaderBinding = DrawerheaderBinding.inflate(mainActivity.getLayoutInflater());
+    drawerHeaderParent = drawerHeaderBinding.drawerHeaderParent;
+    View drawerHeaderView = drawerHeaderBinding.drawerHeader;
+    donateImageView = drawerHeaderBinding.donate;
+    AppCompatImageView telegramImageView = drawerHeaderBinding.telegram;
+    AppCompatImageView instagramImageView = drawerHeaderBinding.instagram;
+    AppCompatTextView appVersion = drawerHeaderBinding.appVersion;
     if (BuildConfig.DEBUG) {
       appVersion.setVisibility(View.VISIBLE);
     }
@@ -164,27 +163,20 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
     telegramImageView.setOnClickListener(v -> Utils.openTelegramURL(mainActivity));
     instagramImageView.setOnClickListener(v -> Utils.openInstagramURL(mainActivity));
     initDrawerFocusItems();
-    /*drawerHeaderView.setOnLongClickListener(
-    v -> {
-      Intent intent1;
-      if (SDK_INT < Build.VERSION_CODES.KITKAT) {
-        intent1 = new Intent();
-        intent1.setAction(Intent.ACTION_GET_CONTENT);
-      } else {
-        intent1 = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-      }
-      intent1.addCategory(Intent.CATEGORY_OPENABLE);
-      intent1.setType("image/*");
-      mainActivity.startActivityForResult(intent1, image_selector_request_code);
-      return false;
-    });*/
+
+    drawerLayout = mainActivity.findViewById(R.id.drawer_layout);
 
     navView = mainActivity.findViewById(R.id.navigation);
 
-    // set width of drawer in portrait to follow material guidelines
-    /*if(!Utils.isDeviceInLandScape(mainActivity)){
-        setNavViewDimension(navView);
-    }*/
+    NavHostFragment navHostFragment =
+        (NavHostFragment)
+            mainActivity
+                .getSupportFragmentManager()
+                .findFragmentById(R.id.content_frame_main_fragment);
+    navController = navHostFragment.getNavController();
+
+    NavigationUI.setupActionBarWithNavController(mainActivity, navController, drawerLayout);
+    NavigationUI.setupWithNavController(navView, navController);
 
     navView.setNavigationItemSelectedListener(this);
 
@@ -220,23 +212,17 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       navView.setBackgroundColor(Color.WHITE);
     }
 
-    mDrawerLayout = mainActivity.findViewById(R.id.drawer_layout);
-    // mDrawerLayout.setStatusBarBackgroundColor(Color.parseColor((currentTab==1 ? skinTwo :
-    // skin)));
     drawerHeaderView.setBackgroundResource(R.drawable.amaze_header);
-    // drawerHeaderParent.setBackgroundColor(Color.parseColor((currentTab==1 ? skinTwo : skin)));
     if (mainActivity.findViewById(R.id.tab_frame) != null) {
       isOnTablet = true;
-      mDrawerLayout.setScrimColor(Color.TRANSPARENT);
+      drawerLayout.setScrimColor(Color.TRANSPARENT);
     }
-    navView.addHeaderView(drawerHeaderLayout);
 
     if (!isOnTablet) {
       mDrawerToggle =
           new ActionBarDrawerToggle(
               mainActivity, /* host Activity */
-              mDrawerLayout, /* DrawerLayout object */
-              R.drawable.ic_drawer_l, /* nav drawer image to replace 'Up' caret */
+              drawerLayout, /* DrawerLayout object */
               R.string.drawer_open, /* "open drawer" description for accessibility */
               R.string.drawer_close /* "close drawer" description for accessibility */) {
             public void onDrawerClosed(View view) {
@@ -248,7 +234,7 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
               // creates call to onPrepareOptionsMenu()
             }
           };
-      mDrawerLayout.setDrawerListener(mDrawerToggle);
+      drawerLayout.addDrawerListener(mDrawerToggle);
       mainActivity.getSupportActionBar().setHomeAsUpIndicator(R.drawable.ic_drawer_l);
       mainActivity.getSupportActionBar().setDisplayHomeAsUpEnabled(true);
       mainActivity.getSupportActionBar().setHomeButtonEnabled(true);
@@ -256,21 +242,11 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
     }
   }
 
-  private void setNavViewDimension(CustomNavigationView navView) {
-    int screenWidth = AppConfig.getInstance().getScreenUtils().getScreenWidthInDp();
-    int desiredWidthInDp = screenWidth - ScreenUtils.TOOLBAR_HEIGHT_IN_DP;
-    int desiredWidthInPx = AppConfig.getInstance().getScreenUtils().convertDbToPx(desiredWidthInDp);
-
-    navView.setLayoutParams(
-        new DrawerLayout.LayoutParams(
-            desiredWidthInPx, LinearLayout.LayoutParams.MATCH_PARENT, Gravity.START));
-  }
-
   /** Refactors lock mode based on orientation */
   public void refactorDrawerLockMode() {
     if (mainActivity.findViewById(R.id.tab_frame) != null) {
       isOnTablet = true;
-      mDrawerLayout.setScrimColor(Color.TRANSPARENT);
+      drawerLayout.setScrimColor(Color.TRANSPARENT);
       open();
       lock(DrawerLayout.LOCK_MODE_LOCKED_OPEN);
     } else {
@@ -303,10 +279,12 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       storageDirectoryPaths.add(file);
 
       if (file.contains(OTGUtil.PREFIX_OTG) || file.startsWith(OTGUtil.PREFIX_MEDIA_REMOVABLE)) {
+        int o = order++;
         addNewItem(
             menu,
             STORAGES_GROUP,
-            order++,
+            o,
+            o,
             "OTG",
             new MenuMetadata(file, false),
             R.drawable.ic_usb_white_24dp,
@@ -317,10 +295,12 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       }
 
       if (f.isDirectory() || f.canExecute()) {
+        int o = order++;
         addNewItem(
             menu,
             STORAGES_GROUP,
-            order++,
+            o,
+            o,
             name,
             new MenuMetadata(file, false),
             icon,
@@ -524,9 +504,6 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
         R.string.ftp,
         new MenuMetadata(
             () -> {
-              FragmentTransaction transaction2 =
-                  mainActivity.getSupportFragmentManager().beginTransaction();
-              transaction2.replace(R.id.content_frame, new FtpServerFragment());
               mainActivity
                   .getAppbar()
                   .getAppbarLayout()
@@ -534,7 +511,8 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
                   .translationY(0)
                   .setInterpolator(new DecelerateInterpolator(2))
                   .start();
-              pending_fragmentTransaction = transaction2;
+              navController.navigate(R.id.main_ftp_server_fragment);
+
               if (!isDrawerLocked) close();
               else onDrawerClosed();
             }),
@@ -607,9 +585,6 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
         R.string.apps,
         new MenuMetadata(
             () -> {
-              FragmentTransaction transaction2 =
-                  mainActivity.getSupportFragmentManager().beginTransaction();
-              transaction2.replace(R.id.content_frame, new AppsListFragment());
               mainActivity
                   .getAppbar()
                   .getAppbarLayout()
@@ -617,7 +592,8 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
                   .translationY(0)
                   .setInterpolator(new DecelerateInterpolator(2))
                   .start();
-              pending_fragmentTransaction = transaction2;
+              navController.navigate(R.id.main_app_list_fragment);
+
               if (!isDrawerLocked) close();
               else onDrawerClosed();
             }),
@@ -646,7 +622,7 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       menu.setGroupCheckable(group, true, true);
     }
 
-    MenuItem item = navView.getSelected();
+    MenuItem item = navView.getCheckedItem();
     if (item != null) {
       item.setChecked(true);
       actionViewStateManager.selectActionView(item);
@@ -685,7 +661,16 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       @DrawableRes int icon,
       @DrawableRes Integer actionViewIcon) {
     addNewItem(
-        menu, group, order, mainActivity.getString(text), meta, icon, actionViewIcon, null, null);
+        menu,
+        group,
+        order,
+        order,
+        mainActivity.getString(text),
+        meta,
+        icon,
+        actionViewIcon,
+        null,
+        null);
   }
 
   private void addNewItem(
@@ -696,29 +681,32 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       MenuMetadata meta,
       @DrawableRes int icon,
       @DrawableRes Integer actionViewIcon) {
-    addNewItem(menu, group, order, text, meta, icon, actionViewIcon, null, null);
+    addNewItem(menu, group, order, order, text, meta, icon, actionViewIcon, null, null);
   }
 
   private void addNewItem(
       @NonNull Menu menu,
       int group,
       int order,
+      @IdRes int itemId,
       String text,
       @NonNull MenuMetadata meta,
       @DrawableRes int icon,
       @DrawableRes Integer actionViewIcon,
       @Nullable String freeSpace,
       @Nullable String totalSpace) {
-    if (BuildConfig.DEBUG && menu.findItem(order) != null)
+    if (BuildConfig.DEBUG && menu.findItem(itemId) != null)
       throw new IllegalStateException("Item already id exists: " + order);
 
-    MenuItem item = null;
+    MenuItem item;
 
-    if (freeSpace != null && totalSpace != null)
+    if (freeSpace != null && totalSpace != null) {
       item =
-          menu.add(group, order, order, getSpannableText(text, freeSpace, totalSpace))
+          menu.add(group, itemId, order, getSpannableText(text, freeSpace, totalSpace))
               .setIcon(icon);
-    else item = menu.add(group, order, order, text).setIcon(icon);
+    } else {
+      item = menu.add(group, itemId, order, text).setIcon(icon);
+    }
 
     if (TextUtils.isEmpty(meta.path)) {
       DrawerViewModel model = new ViewModelProvider(mainActivity).get(DrawerViewModel.class);
@@ -760,25 +748,26 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
   }
 
   public boolean isOpen() {
-    return mDrawerLayout.isDrawerOpen(navView);
+    return drawerLayout.isDrawerOpen(navView);
   }
 
   public void open() {
-    mDrawerLayout.openDrawer(navView);
+    drawerLayout.openDrawer(navView);
   }
 
   public void close() {
-    mDrawerLayout.closeDrawer(navView);
+    drawerLayout.closeDrawer(navView);
+  }
+
+  public NavController getNavController() {
+    return navController;
   }
 
   public void onDrawerClosed() {
-    if (pending_fragmentTransaction != null) {
-      // The drawer can finish closing after the activity has saved its state.
-      if (!mainActivity.getSupportFragmentManager().isStateSaved()) {
-        pending_fragmentTransaction.commit();
-      }
-      pending_fragmentTransaction = null;
-    }
+    //    if (pending_fragmentTransaction != null) {
+    //      pending_fragmentTransaction.commit();
+    //      pending_fragmentTransaction = null;
+    //    }
 
     if (pendingPath != null) {
       HybridFile hFile = new HybridFile(OpenMode.UNKNOWN, pendingPath.getPath());
@@ -944,14 +933,14 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
    * @return item id from menu
    */
   public int getDrawerSelectedItem() {
-    if (navView.getSelected() == null) {
+    if (navView.getCheckedItem() == null) {
       return -1;
     }
-    return navView.getSelected().getItemId();
+    return navView.getCheckedItem().getItemId();
   }
 
   public void setBackgroundColor(@ColorInt int color) {
-    mDrawerLayout.setStatusBarBackgroundColor(color);
+    drawerLayout.setStatusBarBackgroundColor(color);
     drawerHeaderParent.setBackgroundColor(color);
   }
 
@@ -983,11 +972,11 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
   public void deselectEverything() {
     actionViewStateManager
         .deselectCurrentActionView(); // If you set the item as checked the listener doesn't trigger
-    if (navView.getSelected() == null) {
+    if (navView.getCheckedItem() == null) {
       return;
     }
 
-    navView.deselectItems();
+    navView.setCheckedItem(-1);
 
     for (int i = 0; i < navView.getMenu().size(); i++) {
       navView.getMenu().getItem(i).setChecked(false);
@@ -1005,7 +994,7 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       throw new IllegalArgumentException("You can't lock closed or unlock drawer in tablet!");
     }
 
-    mDrawerLayout.setDrawerLockMode(mode, navView);
+    drawerLayout.setDrawerLockMode(mode, navView);
     isDrawerLocked = true;
   }
 
@@ -1020,7 +1009,7 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       return;
     }
 
-    mDrawerLayout.setDrawerLockMode(mode, navView);
+    drawerLayout.setDrawerLockMode(mode, navView);
     isDrawerLocked = true;
   }
 
@@ -1029,7 +1018,7 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
       return;
     }
 
-    mDrawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED, navView);
+    drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED, navView);
     isDrawerLocked = false;
   }
 
