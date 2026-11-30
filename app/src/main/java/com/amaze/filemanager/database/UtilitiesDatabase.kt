@@ -35,12 +35,14 @@ import com.amaze.filemanager.database.daos.GridEntryDao
 import com.amaze.filemanager.database.daos.HiddenEntryDao
 import com.amaze.filemanager.database.daos.HistoryEntryDao
 import com.amaze.filemanager.database.daos.ListEntryDao
+import com.amaze.filemanager.database.daos.SafConnectionDao
 import com.amaze.filemanager.database.daos.SftpEntryDao
 import com.amaze.filemanager.database.daos.SmbEntryDao
 import com.amaze.filemanager.database.models.utilities.Bookmark
 import com.amaze.filemanager.database.models.utilities.Grid
 import com.amaze.filemanager.database.models.utilities.Hidden
 import com.amaze.filemanager.database.models.utilities.History
+import com.amaze.filemanager.database.models.utilities.SafConnection
 import com.amaze.filemanager.database.models.utilities.SftpEntry
 import com.amaze.filemanager.database.models.utilities.SmbEntry
 import com.amaze.filemanager.filesystem.ftp.NetCopyConnectionInfo.Companion.AT
@@ -66,6 +68,7 @@ import java.security.GeneralSecurityException
         com.amaze.filemanager.database.models.utilities.List::class,
         SmbEntry::class,
         SftpEntry::class,
+        SafConnection::class,
     ],
     version = UtilitiesDatabase.DATABASE_VERSION,
     exportSchema = false,
@@ -107,10 +110,15 @@ abstract class UtilitiesDatabase : RoomDatabase() {
      */
     abstract fun sftpEntryDao(): SftpEntryDao
 
+    /**
+     * Returns DAO for [SafConnection] objects.
+     */
+    abstract fun safConnectionDao(): SafConnectionDao
+
     companion object {
         private val logger = LoggerFactory.getLogger(UtilitiesDatabase::class.java)
         private const val DATABASE_NAME = "utilities.db"
-        const val DATABASE_VERSION = 7
+        const val DATABASE_VERSION = 8
         const val TABLE_HISTORY = "history"
         const val TABLE_HIDDEN = "hidden"
         const val TABLE_LIST = "list"
@@ -124,6 +132,11 @@ abstract class UtilitiesDatabase : RoomDatabase() {
         const val COLUMN_HOST_PUBKEY = "pub_key"
         const val COLUMN_PRIVATE_KEY_NAME = "ssh_key_name"
         const val COLUMN_PRIVATE_KEY = "ssh_key"
+        const val TABLE_SAF_CONNECTIONS = "saf_connections"
+        const val COLUMN_TREE_URI = "tree_uri"
+        const val COLUMN_PROVIDER_AUTHORITY = "provider_authority"
+        const val COLUMN_PROVIDER_LABEL = "provider_label"
+        const val COLUMN_SHOW_IN_SIDEBAR = "show_in_sidebar"
 
         @VisibleForTesting
         var overrideDatabaseBuilder: ((Context) -> Builder<UtilitiesDatabase>)? = null
@@ -493,7 +506,7 @@ abstract class UtilitiesDatabase : RoomDatabase() {
             }
 
         internal val MIGRATION_6_7: Migration =
-            object : Migration(6, DATABASE_VERSION) {
+            object : Migration(6, 7) {
                 override fun migrate(database: SupportSQLiteDatabase) {
                     var backupTable = TEMP_TABLE_PREFIX + TABLE_BOOKMARKS
                     database.execSQL(
@@ -587,6 +600,27 @@ abstract class UtilitiesDatabase : RoomDatabase() {
                 }
             }
 
+        internal val MIGRATION_7_8: Migration =
+            object : Migration(7, DATABASE_VERSION) {
+                override fun migrate(database: SupportSQLiteDatabase) {
+                    database.execSQL(
+                        "CREATE TABLE IF NOT EXISTS $TABLE_SAF_CONNECTIONS (" +
+                            "$COLUMN_ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                            "$COLUMN_NAME TEXT NOT NULL, " +
+                            "$COLUMN_TREE_URI TEXT NOT NULL, " +
+                            "$COLUMN_PROVIDER_AUTHORITY TEXT, " +
+                            "$COLUMN_PROVIDER_LABEL TEXT, " +
+                            "$COLUMN_SHOW_IN_SIDEBAR INTEGER NOT NULL" +
+                            ")",
+                    )
+                    database.execSQL(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                            "index_saf_connections_tree_uri ON " +
+                            "$TABLE_SAF_CONNECTIONS ($COLUMN_TREE_URI)",
+                    )
+                }
+            }
+
         /**
          * Initialize the database. Optionally, may provide a custom way to create the database
          * with supplied [Context].
@@ -608,6 +642,7 @@ abstract class UtilitiesDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
+                    MIGRATION_7_8,
                 )
                 .build()
         }

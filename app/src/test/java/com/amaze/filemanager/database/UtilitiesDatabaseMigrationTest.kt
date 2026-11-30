@@ -34,6 +34,7 @@ import com.amaze.filemanager.database.UtilitiesDatabase.Companion.COLUMN_NAME
 import com.amaze.filemanager.database.UtilitiesDatabase.Companion.COLUMN_PATH
 import com.amaze.filemanager.database.UtilitiesDatabase.Companion.COLUMN_PRIVATE_KEY
 import com.amaze.filemanager.database.UtilitiesDatabase.Companion.COLUMN_PRIVATE_KEY_NAME
+import com.amaze.filemanager.database.UtilitiesDatabase.Companion.TABLE_SAF_CONNECTIONS
 import com.amaze.filemanager.database.UtilitiesDatabase.Companion.TABLE_SFTP
 import com.amaze.filemanager.database.UtilitiesDatabase.Companion.TABLE_SMB
 import com.amaze.filemanager.shadows.ShadowMultiDex
@@ -90,6 +91,7 @@ class UtilitiesDatabaseMigrationTest {
                     UtilitiesDatabase.MIGRATION_4_5,
                     UtilitiesDatabase.MIGRATION_5_6,
                     UtilitiesDatabase.MIGRATION_6_7,
+                    UtilitiesDatabase.MIGRATION_7_8,
                 )
                 .build()
         utilitiesDatabase.openHelper.writableDatabase
@@ -101,7 +103,7 @@ class UtilitiesDatabaseMigrationTest {
      */
     @Test
     @Suppress("ComplexMethod", "LongMethod", "StringLiteralDuplication")
-    fun testMigrationFrom5To7() {
+    fun testMigrationFrom5To8() {
         val db: SupportSQLiteDatabase =
             helper.createDatabase(TEST_DB, 5)
         val password1 =
@@ -142,10 +144,20 @@ class UtilitiesDatabaseMigrationTest {
                 UtilitiesDatabase::class.java,
                 TEST_DB,
             )
-                .addMigrations(UtilitiesDatabase.MIGRATION_5_6, UtilitiesDatabase.MIGRATION_6_7)
+                .addMigrations(
+                    UtilitiesDatabase.MIGRATION_5_6,
+                    UtilitiesDatabase.MIGRATION_6_7,
+                    UtilitiesDatabase.MIGRATION_7_8,
+                )
                 .allowMainThreadQueries()
                 .build()
         utilitiesDatabase.openHelper.writableDatabase
+        assertEquals(
+            0,
+            utilitiesDatabase.openHelper.writableDatabase
+                .query("SELECT * FROM $TABLE_SAF_CONNECTIONS")
+                .count,
+        )
         val smbEntries = utilitiesDatabase.smbEntryDao().list().blockingGet()
         smbEntries.find { it.name == "test" }?.run {
             assertEquals(
