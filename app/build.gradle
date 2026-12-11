@@ -117,6 +117,12 @@ android {
     }
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/src/test/resources/schemas")
+    arg("room.incremental", "true")
+    arg("room.expandProjection", "true")
+}
+
 dependencies {
 
     modules {
@@ -152,6 +158,7 @@ dependencies {
     implementation libs.androidX.constraintLayout
     implementation libs.androidX.multidex //Multiple dex files
     implementation libs.androidX.biometric
+    implementation libs.work.runtime.ktx
     implementation libs.room.runtime
     implementation libs.room.rxjava2
 
@@ -179,6 +186,7 @@ dependencies {
     testImplementation libs.room.migration
     testImplementation libs.mockk
     testImplementation libs.kotlin.coroutine.test
+    testImplementation libs.work.testing
     testImplementation libs.androidX.core.testing
     testImplementation libs.logback.classic
     kspTest libs.auto.service

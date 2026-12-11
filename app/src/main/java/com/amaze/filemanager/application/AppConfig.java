@@ -36,6 +36,7 @@ import com.amaze.filemanager.BuildConfig;
 import com.amaze.filemanager.R;
 import com.amaze.filemanager.crashreport.ErrorActivity;
 import com.amaze.filemanager.database.ExplorerDatabase;
+import com.amaze.filemanager.database.OperationDatabase;
 import com.amaze.filemanager.database.UtilitiesDatabase;
 import com.amaze.filemanager.database.UtilsHandler;
 import com.amaze.filemanager.fileoperations.exceptions.ShellNotRunningException;
@@ -83,6 +84,7 @@ public class AppConfig extends GlideApplication {
   private UtilitiesDatabase utilitiesDatabase;
 
   private ExplorerDatabase explorerDatabase;
+  private OperationDatabase operationDatabase;
 
   private TrashBinConfig trashBinConfig;
   private TrashBin trashBin;
@@ -91,6 +93,10 @@ public class AppConfig extends GlideApplication {
 
   public UtilitiesProvider getUtilsProvider() {
     return utilsProvider;
+  }
+
+  public OperationDatabase getOperationDatabase() {
+    return operationDatabase;
   }
 
   @Override
@@ -102,6 +108,7 @@ public class AppConfig extends GlideApplication {
 
     CustomSshJConfig.init();
     explorerDatabase = ExplorerDatabase.initialize(this);
+    operationDatabase = OperationDatabase.initialize(this);
     utilitiesDatabase = UtilitiesDatabase.initialize(this);
 
     utilsProvider = new UtilitiesProvider(this);
