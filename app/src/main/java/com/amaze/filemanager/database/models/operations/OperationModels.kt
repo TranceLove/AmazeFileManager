@@ -50,6 +50,21 @@ enum class ConflictSetting {
     RENAME,
 }
 
+data class OperationSource(
+    val path: String,
+    val openMode: OpenMode,
+    val name: String,
+    val size: Long,
+    val lastModified: Long,
+    val isDirectory: Boolean,
+) {
+    fun validate() {
+        require(path.isNotBlank()) { "A source path is required." }
+        require(name.isNotBlank()) { "A source name is required." }
+        require(size >= 0) { "Source size must not be negative." }
+    }
+}
+
 sealed interface OperationRequest {
     val type: OperationType
 
@@ -63,6 +78,7 @@ data class CopyRequest(
     val openMode: OpenMode,
     val rootExplorer: Boolean,
     val conflictSetting: ConflictSetting = ConflictSetting.ASK,
+    val sources: List<OperationSource> = emptyList(),
 ) : OperationRequest {
     override val type = OperationType.COPY
 
@@ -70,6 +86,15 @@ data class CopyRequest(
         require(sourcePaths.isNotEmpty()) { "At least one source is required." }
         require(sourcePaths.all(String::isNotBlank)) { "Source paths must not be blank." }
         require(targetPath.isNotBlank()) { "A target path is required." }
+        require(sources.isEmpty() || sources.size == sourcePaths.size) {
+            "Source details must match the source path list."
+        }
+        sources.forEachIndexed { index, source ->
+            source.validate()
+            require(source.path == sourcePaths[index]) {
+                "Source details must follow the source path order."
+            }
+        }
     }
 }
 
@@ -79,6 +104,7 @@ data class EncryptRequest(
     val openMode: OpenMode,
     val aesCryptMode: Boolean,
     val credentialReference: String,
+    val source: OperationSource? = null,
 ) : OperationRequest {
     override val type = OperationType.ENCRYPT
 
@@ -86,6 +112,10 @@ data class EncryptRequest(
         require(sourcePath.isNotBlank()) { "A source path is required." }
         require(targetPath.isNotBlank()) { "A target path is required." }
         require(credentialReference.isNotBlank()) { "A credential reference is required." }
+        source?.let {
+            it.validate()
+            require(it.path == sourcePath) { "Source metadata must match the source path." }
+        }
     }
 }
 
@@ -94,6 +124,7 @@ data class DecryptRequest(
     val targetPath: String,
     val openMode: OpenMode,
     val credentialReference: String,
+    val source: OperationSource? = null,
 ) : OperationRequest {
     override val type = OperationType.DECRYPT
 
@@ -101,6 +132,10 @@ data class DecryptRequest(
         require(sourcePath.isNotBlank()) { "A source path is required." }
         require(targetPath.isNotBlank()) { "A target path is required." }
         require(credentialReference.isNotBlank()) { "A credential reference is required." }
+        source?.let {
+            it.validate()
+            require(it.path == sourcePath) { "Source metadata must match the source path." }
+        }
     }
 }
 

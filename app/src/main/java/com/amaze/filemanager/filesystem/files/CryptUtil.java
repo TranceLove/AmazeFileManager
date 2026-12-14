@@ -31,18 +31,16 @@ import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.spec.AlgorithmParameterSpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 import javax.crypto.Cipher;
 import javax.crypto.CipherOutputStream;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.amaze.filemanager.BuildConfig;
-import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
+import com.amaze.filemanager.fileoperations.exceptions.ShellNotRunningException;
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode;
 import com.amaze.filemanager.filesystem.HybridFile;
 import com.amaze.filemanager.filesystem.HybridFileParcelable;
@@ -56,9 +54,6 @@ import android.content.Context;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-
-import kotlin.io.ByteStreamsKt;
-import kotlin.io.ConstantsKt;
 
 /**
  * Created by vishal on 6/4/17.
@@ -95,12 +90,10 @@ public class CryptUtil {
   private static final String IV =
       BuildConfig.CRYPTO_IV; // 12 byte long IV supported by android for GCM
   private static final int GCM_TAG_LENGTH = 128;
-  private final Logger LOG = LoggerFactory.getLogger(CryptUtil.class);
-
   public static final String CRYPT_EXTENSION = ".aze";
   public static final String AESCRYPT_EXTENSION = ".aes";
 
-  private final ProgressHandler progressHandler;
+  private final CryptOperationCallbacks callbacks;
   private final ArrayList<HybridFile> failedOps;
 
   /**
@@ -126,12 +119,52 @@ public class CryptUtil {
       @Nullable String password)
       throws GeneralSecurityException, IOException {
 
-    this.progressHandler = progressHandler;
+    this(
+        context,
+        sourceFile,
+        failedOps,
+        new HybridFile(
+                sourceFile.getMode(),
+                sourceFile.getParent(context),
+                targetFilename,
+                sourceFile.isDirectory())
+            .getPath(),
+        useAesCrypt,
+        password == null ? null : password.toCharArray(),
+        legacyCallbacks(progressHandler));
+  }
+
+  public CryptUtil(
+      @NonNull Context context,
+      @NonNull HybridFileParcelable sourceFile,
+      @NonNull ArrayList<HybridFile> failedOps,
+      @NonNull String targetPath,
+      boolean useAesCrypt,
+      @Nullable char[] password,
+      @NonNull CryptOperationCallbacks callbacks)
+      throws GeneralSecurityException, IOException {
+
+    this.callbacks = callbacks;
     this.failedOps = failedOps;
 
-    // target encrypted file
-    HybridFile hFile = new HybridFile(sourceFile.getMode(), sourceFile.getParent(context));
-    encrypt(context, sourceFile, hFile, targetFilename, useAesCrypt, password);
+    try {
+      int separator = targetPath.lastIndexOf('/');
+      if (separator < 0 || separator == targetPath.length() - 1) {
+        throw new IllegalArgumentException("The encryption target must include a file name.");
+      }
+      HybridFile targetDirectory =
+          new HybridFile(
+              sourceFile.getMode(), separator == 0 ? "/" : targetPath.substring(0, separator));
+      encrypt(
+          context,
+          sourceFile,
+          targetDirectory,
+          targetPath.substring(separator + 1),
+          useAesCrypt,
+          password);
+    } finally {
+      if (password != null) Arrays.fill(password, '\0');
+    }
   }
 
   /**
@@ -155,17 +188,52 @@ public class CryptUtil {
       @Nullable String password)
       throws GeneralSecurityException, IOException {
 
-    this.progressHandler = progressHandler;
+    this(
+        context,
+        baseFile,
+        targetPath,
+        failedOps,
+        password == null ? null : password.toCharArray(),
+        legacyCallbacks(progressHandler));
+  }
+
+  public CryptUtil(
+      @NonNull Context context,
+      @NonNull HybridFileParcelable baseFile,
+      @NonNull String targetPath,
+      @NonNull ArrayList<HybridFile> failedOps,
+      @Nullable char[] password,
+      @NonNull CryptOperationCallbacks callbacks)
+      throws GeneralSecurityException, IOException {
+
+    this(context, baseFile, targetPath, baseFile.getMode(), failedOps, password, callbacks);
+  }
+
+  public CryptUtil(
+      @NonNull Context context,
+      @NonNull HybridFileParcelable baseFile,
+      @NonNull String targetPath,
+      @NonNull OpenMode targetMode,
+      @NonNull ArrayList<HybridFile> failedOps,
+      @Nullable char[] password,
+      @NonNull CryptOperationCallbacks callbacks)
+      throws GeneralSecurityException, IOException {
+
+    this.callbacks = callbacks;
     this.failedOps = failedOps;
     boolean useAesCrypt = baseFile.getName().endsWith(AESCRYPT_EXTENSION);
 
-    HybridFile targetDirectory = new HybridFile(OpenMode.FILE, targetPath);
-    if (!targetPath.equals(context.getExternalCacheDir())) {
-
-      // same file system as of base file
-      targetDirectory.setMode(baseFile.getMode());
+    String cachePath =
+        context.getExternalCacheDir() == null
+            ? null
+            : context.getExternalCacheDir().getAbsolutePath();
+    HybridFile targetDirectory =
+        new HybridFile(targetPath.equals(cachePath) ? OpenMode.FILE : targetMode, targetPath);
+    try {
+      decrypt(context, baseFile, targetDirectory, useAesCrypt, password);
+    } finally {
+      if (password != null) Arrays.fill(password, '\0');
     }
-    decrypt(context, baseFile, targetDirectory, useAesCrypt, password);
   }
 
   /**
@@ -179,10 +247,12 @@ public class CryptUtil {
       @NonNull HybridFileParcelable sourceFile,
       @NonNull HybridFile targetDirectory,
       boolean useAescrypt,
-      @Nullable String password)
+      @Nullable char[] password)
       throws GeneralSecurityException, IOException {
 
-    if (progressHandler.getCancelled()) return;
+    if (callbacks.isCancellationRequested()) {
+      throw new java.util.concurrent.CancellationException("Crypto operation was cancelled.");
+    }
     if (sourceFile.isDirectory()) {
 
       final HybridFile hFile =
@@ -214,10 +284,6 @@ public class CryptUtil {
         return;
       }
 
-      BufferedInputStream inputStream =
-          new BufferedInputStream(
-              sourceFile.getInputStream(context), GenericCopyUtil.DEFAULT_BUFFER_SIZE);
-
       HybridFile targetFile =
           new HybridFile(
               targetDirectory.getMode(),
@@ -228,16 +294,36 @@ public class CryptUtil {
                   .replace(AESCRYPT_EXTENSION, ""),
               sourceFile.isDirectory());
 
-      progressHandler.setFileName(sourceFile.getName(context));
+      callbacks.onFileStarted(sourceFile.getName(context));
 
-      BufferedOutputStream outputStream =
-          new BufferedOutputStream(
-              targetFile.getOutputStream(context), GenericCopyUtil.DEFAULT_BUFFER_SIZE);
-
-      if (useAescrypt) {
-        new AESCrypt(password).decrypt(sourceFile.getSize(), inputStream, outputStream);
-      } else {
-        doEncrypt(inputStream, outputStream, Cipher.DECRYPT_MODE);
+      boolean outputOpened = false;
+      try (BufferedInputStream inputStream =
+          new BufferedInputStream(
+              sourceFile.getInputStream(context), GenericCopyUtil.DEFAULT_BUFFER_SIZE)) {
+        BufferedOutputStream outputStream =
+            new BufferedOutputStream(
+                targetFile.getOutputStream(context), GenericCopyUtil.DEFAULT_BUFFER_SIZE);
+        outputOpened = true;
+        try (outputStream) {
+          if (useAescrypt) {
+            if (password == null) {
+              throw new GeneralSecurityException("An AES-Crypt password is required.");
+            }
+            AESCrypt crypt = new AESCrypt(password);
+            try {
+              crypt.decrypt(sourceFile.getSize(), inputStream, outputStream, callbacks);
+            } finally {
+              crypt.clearPassword();
+            }
+          } else {
+            doEncrypt(inputStream, outputStream, Cipher.DECRYPT_MODE);
+          }
+        }
+      } catch (IOException
+          | GeneralSecurityException
+          | java.util.concurrent.CancellationException e) {
+        if (outputOpened) deletePartialTarget(context, targetFile, e);
+        throw e;
       }
     }
   }
@@ -254,10 +340,12 @@ public class CryptUtil {
       @NonNull HybridFile targetDirectory,
       @NonNull String targetFilename,
       boolean useAesCrypt,
-      @Nullable String password)
+      @Nullable char[] password)
       throws GeneralSecurityException, IOException {
 
-    if (progressHandler.getCancelled()) return;
+    if (callbacks.isCancellationRequested()) {
+      throw new java.util.concurrent.CancellationException("Crypto operation was cancelled.");
+    }
     if (sourceFile.isDirectory()) {
 
       // succeed #CRYPT_EXTENSION at end of directory/file name
@@ -293,10 +381,6 @@ public class CryptUtil {
         return;
       }
 
-      BufferedInputStream inputStream =
-          new BufferedInputStream(
-              sourceFile.getInputStream(context), GenericCopyUtil.DEFAULT_BUFFER_SIZE);
-
       // succeed #CRYPT_EXTENSION at end of directory/file name
       HybridFile targetFile =
           new HybridFile(
@@ -305,22 +389,48 @@ public class CryptUtil {
               targetFilename,
               sourceFile.isDirectory());
 
-      progressHandler.setFileName(sourceFile.getName(context));
+      callbacks.onFileStarted(sourceFile.getName(context));
 
-      BufferedOutputStream outputStream =
-          new BufferedOutputStream(
-              targetFile.getOutputStream(context), GenericCopyUtil.DEFAULT_BUFFER_SIZE);
-
-      if (useAesCrypt) {
-        new AESCrypt(password)
-            .encrypt(
-                AESCrypt.AESCRYPT_SPEC_VERSION,
-                sourceFile.getInputStream(AppConfig.getInstance()),
-                targetFile.getOutputStream(AppConfig.getInstance()),
-                progressHandler);
-      } else {
-        doEncrypt(inputStream, outputStream, Cipher.ENCRYPT_MODE);
+      boolean outputOpened = false;
+      try (BufferedInputStream inputStream =
+          new BufferedInputStream(
+              sourceFile.getInputStream(context), GenericCopyUtil.DEFAULT_BUFFER_SIZE)) {
+        BufferedOutputStream outputStream =
+            new BufferedOutputStream(
+                targetFile.getOutputStream(context), GenericCopyUtil.DEFAULT_BUFFER_SIZE);
+        outputOpened = true;
+        try (outputStream) {
+          if (useAesCrypt) {
+            if (password == null) {
+              throw new GeneralSecurityException("An AES-Crypt password is required.");
+            }
+            AESCrypt crypt = new AESCrypt(password);
+            try {
+              crypt.encrypt(AESCrypt.AESCRYPT_SPEC_VERSION, inputStream, outputStream, callbacks);
+            } finally {
+              crypt.clearPassword();
+            }
+          } else {
+            doEncrypt(inputStream, outputStream, Cipher.ENCRYPT_MODE);
+          }
+        }
+      } catch (IOException
+          | GeneralSecurityException
+          | java.util.concurrent.CancellationException e) {
+        if (outputOpened) deletePartialTarget(context, targetFile, e);
+        throw e;
       }
+    }
+  }
+
+  private static void deletePartialTarget(
+      Context context, HybridFile targetFile, Exception failure) {
+    try {
+      if (targetFile.exists() && !targetFile.delete(context, false) && targetFile.exists()) {
+        failure.addSuppressed(new IOException("Unable to remove the partial crypto output."));
+      }
+    } catch (IOException | ShellNotRunningException e) {
+      failure.addSuppressed(e);
     }
   }
 
@@ -346,36 +456,42 @@ public class CryptUtil {
 
     Key secretKey = SecretKeygen.INSTANCE.getSecretKey();
     if (secretKey == null) {
-      // Discard crypto setup objects and just pipe input to output
-      parameterSpec = null;
-      cipher = null;
-      ByteStreamsKt.copyTo(inputStream, outputStream, ConstantsKt.DEFAULT_BUFFER_SIZE);
-      inputStream.close();
-      outputStream.close();
+      throw new GeneralSecurityException("Unable to initialize the Amaze encryption key.");
     } else {
-      cipher.init(operationMode, SecretKeygen.INSTANCE.getSecretKey(), parameterSpec);
+      cipher.init(operationMode, secretKey, parameterSpec);
 
       byte[] buffer = new byte[GenericCopyUtil.DEFAULT_BUFFER_SIZE];
       int count;
 
-      CipherOutputStream cipherOutputStream = new CipherOutputStream(outputStream, cipher);
-
-      try {
+      try (CipherOutputStream cipherOutputStream = new CipherOutputStream(outputStream, cipher)) {
         while ((count = inputStream.read(buffer)) != -1) {
-          if (!progressHandler.getCancelled()) {
-            cipherOutputStream.write(buffer, 0, count);
-            ServiceWatcherUtil.position += count;
-          } else break;
+          if (callbacks.isCancellationRequested()) {
+            throw new java.util.concurrent.CancellationException("Crypto operation was cancelled.");
+          }
+          cipherOutputStream.write(buffer, 0, count);
+          callbacks.onBytesProcessed(count);
         }
-      } catch (Exception x) {
-        LOG.error("I/O error writing output", x);
-      } finally {
-        cipherOutputStream.flush();
-        cipherOutputStream.close();
-        inputStream.close();
-        outputStream.close();
       }
     }
+  }
+
+  private static CryptOperationCallbacks legacyCallbacks(ProgressHandler progressHandler) {
+    return new CryptOperationCallbacks() {
+      @Override
+      public boolean isCancellationRequested() {
+        return progressHandler.getCancelled();
+      }
+
+      @Override
+      public void onFileStarted(String name) {
+        progressHandler.setFileName(name);
+      }
+
+      @Override
+      public void onBytesProcessed(long bytes) {
+        ServiceWatcherUtil.position += bytes;
+      }
+    };
   }
 
   /**

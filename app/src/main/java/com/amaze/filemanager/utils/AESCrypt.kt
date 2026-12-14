@@ -23,9 +23,12 @@ package com.amaze.filemanager.utils
 import android.util.Log
 import com.amaze.filemanager.BuildConfig
 import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
+import com.amaze.filemanager.filesystem.files.CryptOperationCallbacks
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.CharBuffer
+import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -74,8 +77,9 @@ import kotlin.text.Charsets.UTF_8
  * @author TranceLove <airwave209gt@gmail.com>
  *
  */
-class AESCrypt(password: String) {
-    private lateinit var password: ByteArray
+class AESCrypt private constructor(
+    private val password: ByteArray,
+) {
     private val cipher: Cipher
     private val hmac: Mac
     private val random: SecureRandom
@@ -196,13 +200,6 @@ class AESCrypt(password: String) {
         return aesKey
     }
 
-    /**
-     * Changes the password this object uses to encrypt and decrypt.
-     */
-    private fun setPassword(password: String) {
-        this.password = password.toByteArray(UTF_16LE)
-    }
-
     /**************
      * PUBLIC API *
      */
@@ -224,14 +221,39 @@ class AESCrypt(password: String) {
         out: OutputStream,
         progressHandler: ProgressHandler,
     ) {
+        encrypt(
+            version,
+            `in`,
+            out,
+            object : CryptOperationCallbacks {
+                override fun isCancellationRequested(): Boolean = progressHandler.cancelled
+
+                override fun onFileStarted(name: String) = Unit
+
+                override fun onBytesProcessed(bytes: Long) {
+                    ServiceWatcherUtil.position += bytes
+                }
+            },
+        )
+    }
+
+    @Suppress("LongMethod", "ComplexMethod")
+    @Throws(IOException::class, GeneralSecurityException::class)
+    fun encrypt(
+        version: Int = AESCRYPT_SPEC_VERSION,
+        `in`: InputStream,
+        out: OutputStream,
+        callbacks: CryptOperationCallbacks,
+    ) {
+        if (callbacks.isCancellationRequested()) {
+            throw java.util.concurrent.CancellationException("Encryption was cancelled.")
+        }
         ivSpec1 = IvParameterSpec(generateIv1())
         aesKey1 = SecretKeySpec(generateAESKey1(ivSpec1.iv, password), CRYPT_ALG)
         ivSpec2 = IvParameterSpec(generateIV2())
         aesKey2 = SecretKeySpec(generateAESKey2(), CRYPT_ALG)
         log("IV1: ${ivSpec1.iv.toHex()}")
-        log("AES1: ${aesKey1.encoded.toHex()}")
         log("IV2: ${ivSpec2.iv.toHex()}")
-        log("AES2: ${aesKey2.encoded.toHex()}")
         out.write(AESCRYPT_HEADER.toByteArray(UTF_8)) // Heading.
         out.write(version) // Version.
         out.write(0) // Reserved.
@@ -256,13 +278,17 @@ class AESCrypt(password: String) {
         var len: Int
         var last = 0
         while (`in`.read(text).also { len = it } > 0) {
-            if (!progressHandler.cancelled) {
-                cipher.update(text, 0, BLOCK_SIZE, text)
-                hmac.update(text)
-                out.write(text) // Crypted file data block.
-                last = len
-                ServiceWatcherUtil.position += len
+            if (callbacks.isCancellationRequested()) {
+                throw java.util.concurrent.CancellationException("Encryption was cancelled.")
             }
+            cipher.update(text, 0, BLOCK_SIZE, text)
+            hmac.update(text)
+            out.write(text) // Crypted file data block.
+            last = len
+            callbacks.onBytesProcessed(len.toLong())
+        }
+        if (callbacks.isCancellationRequested()) {
+            throw java.util.concurrent.CancellationException("Encryption was cancelled.")
         }
         last = last and 0x0f
         out.write(last) // Last block size mod 16.
@@ -300,6 +326,31 @@ class AESCrypt(password: String) {
         `in`: InputStream,
         out: OutputStream,
     ) {
+        decrypt(
+            inSize,
+            `in`,
+            out,
+            object : CryptOperationCallbacks {
+                override fun isCancellationRequested(): Boolean = false
+
+                override fun onFileStarted(name: String) = Unit
+
+                override fun onBytesProcessed(bytes: Long) = Unit
+            },
+        )
+    }
+
+    @Suppress("LongMethod", "ComplexMethod")
+    @Throws(GeneralSecurityException::class)
+    fun decrypt(
+        inSize: Long,
+        `in`: InputStream,
+        out: OutputStream,
+        callbacks: CryptOperationCallbacks,
+    ) {
+        if (callbacks.isCancellationRequested()) {
+            throw java.util.concurrent.CancellationException("Decryption was cancelled.")
+        }
         var text: ByteArray
         var total =
             (3 + 1 + 1 + BLOCK_SIZE + BLOCK_SIZE + KEY_SIZE + SHA_SIZE + 1 + SHA_SIZE).toLong()
@@ -332,7 +383,6 @@ class AESCrypt(password: String) {
         ivSpec1 = IvParameterSpec(text)
         aesKey1 = SecretKeySpec(generateAESKey1(ivSpec1.iv, password), CRYPT_ALG)
         log("IV1: ${ivSpec1.iv.toHex()}")
-        log("AES1: ${aesKey1.encoded.toHex()}")
         cipher.init(Cipher.DECRYPT_MODE, aesKey1, ivSpec1)
         var backup = ByteArray(BLOCK_SIZE + KEY_SIZE)
         `in`.read(backup) // IV and key to decrypt file contents.
@@ -341,7 +391,6 @@ class AESCrypt(password: String) {
         ivSpec2 = IvParameterSpec(text, 0, BLOCK_SIZE)
         aesKey2 = SecretKeySpec(text, BLOCK_SIZE, KEY_SIZE, CRYPT_ALG)
         log("IV2: ${ivSpec2.iv.toHex()}")
-        log("AES2: ${aesKey2.encoded.toHex()}")
         hmac.init(SecretKeySpec(aesKey1.encoded, HMAC_ALG))
         backup = hmac.doFinal(backup)
         text = ByteArray(SHA_SIZE)
@@ -365,6 +414,9 @@ class AESCrypt(password: String) {
         backup = ByteArray(BLOCK_SIZE)
         text = ByteArray(BLOCK_SIZE)
         for (block in (total / BLOCK_SIZE).toInt() downTo 1) {
+            if (callbacks.isCancellationRequested()) {
+                throw java.util.concurrent.CancellationException("Decryption was cancelled.")
+            }
             var len = BLOCK_SIZE
             if (`in`.read(backup, 0, len) != len) { // Cyphertext block.
                 throw DecryptFailureException("Unexpected end of file contents")
@@ -377,6 +429,10 @@ class AESCrypt(password: String) {
                 len = if (last > 0) last else BLOCK_SIZE
             }
             out.write(text, 0, len)
+            callbacks.onBytesProcessed(len.toLong())
+        }
+        if (callbacks.isCancellationRequested()) {
+            throw java.util.concurrent.CancellationException("Decryption was cancelled.")
         }
         out.write(cipher.doFinal())
         backup = hmac.doFinal()
@@ -404,17 +460,35 @@ class AESCrypt(password: String) {
         private const val KEY_SIZE = 32
         private const val BLOCK_SIZE = 16
         private const val SHA_SIZE = 32
+
+        private fun encodePassword(password: CharArray): ByteArray {
+            val encoded = StandardCharsets.UTF_16LE.encode(CharBuffer.wrap(password))
+            return try {
+                ByteArray(encoded.remaining()).also(encoded::get)
+            } finally {
+                if (encoded.hasArray()) {
+                    encoded.array().fill(0)
+                }
+            }
+        }
     }
 
     /**
      * Builds an object to encrypt or decrypt files with the given password.
      */
     init {
-        setPassword(password)
         random = SecureRandom.getInstance(RANDOM_ALG)
         digest = MessageDigest.getInstance(DIGEST_ALG)
         cipher = Cipher.getInstance(CRYPT_TRANS)
         hmac = Mac.getInstance(HMAC_ALG)
+    }
+
+    constructor(password: String) : this(password.toByteArray(UTF_16LE))
+
+    constructor(password: CharArray) : this(encodePassword(password))
+
+    fun clearPassword() {
+        password.fill(0)
     }
 
     /**

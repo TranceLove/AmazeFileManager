@@ -24,6 +24,7 @@ import static android.app.PendingIntent.FLAG_UPDATE_CURRENT;
 import static com.amaze.filemanager.asynchronous.services.EncryptService.TAG_PASSWORD;
 
 import java.util.ArrayList;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 
 import org.slf4j.Logger;
@@ -34,10 +35,15 @@ import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.asynchronous.asynctasks.Task;
 import com.amaze.filemanager.asynchronous.asynctasks.TaskKt;
 import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
+import com.amaze.filemanager.asynchronous.work.CryptOperationRunner;
+import com.amaze.filemanager.asynchronous.work.LegacyCryptCancellationCallback;
+import com.amaze.filemanager.asynchronous.work.LegacyCryptProgressCallback;
+import com.amaze.filemanager.asynchronous.work.OperationProgress;
+import com.amaze.filemanager.database.models.operations.DecryptRequest;
+import com.amaze.filemanager.database.models.operations.OperationSource;
 import com.amaze.filemanager.filesystem.FileProperties;
 import com.amaze.filemanager.filesystem.HybridFile;
 import com.amaze.filemanager.filesystem.HybridFileParcelable;
-import com.amaze.filemanager.filesystem.files.CryptUtil;
 import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils;
 import com.amaze.filemanager.ui.activities.MainActivity;
 import com.amaze.filemanager.ui.notifications.NotificationConstants;
@@ -269,7 +275,38 @@ public class DecryptService extends AbstractProgressiveService {
           // the path is to the same directory as in encrypted one in normal case
           // and the cache directory in case we're here because of the viewer
           try {
-            new CryptUtil(context, baseFile, decryptPath, progressHandler, failedOps, password);
+            DecryptRequest request =
+                new DecryptRequest(
+                    baseFile.getPath(),
+                    Objects.requireNonNull(decryptPath, "A decryption target path is required."),
+                    baseFile.getMode(),
+                    "legacy-compatibility",
+                    new OperationSource(
+                        baseFile.getPath(),
+                        baseFile.getMode(),
+                        baseFile.getName(context),
+                        baseFile.getSize(),
+                        baseFile.lastModified(),
+                        baseFile.isDirectory()));
+            CryptOperationRunner.runLegacy(
+                context,
+                request,
+                password == null ? new char[0] : password.toCharArray(),
+                new LegacyCryptProgressCallback() {
+                  @Override
+                  public void onProgress(OperationProgress progress) {
+                    if (progress.getCurrentItem() != null) {
+                      progressHandler.setFileName(progress.getCurrentItem());
+                    }
+                    ServiceWatcherUtil.position = progress.getBytesCompleted();
+                  }
+
+                  @Override
+                  public void onFailedSource(String path) {
+                    failedOps.add(new HybridFile(baseFile.getMode(), path));
+                  }
+                },
+                (LegacyCryptCancellationCallback) progressHandler::getCancelled);
           } catch (AESCrypt.DecryptFailureException ignored) {
 
           } catch (Exception e) {

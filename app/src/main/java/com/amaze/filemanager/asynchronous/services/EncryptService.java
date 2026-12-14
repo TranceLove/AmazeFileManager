@@ -33,10 +33,15 @@ import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.asynchronous.asynctasks.Task;
 import com.amaze.filemanager.asynchronous.asynctasks.TaskKt;
 import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
+import com.amaze.filemanager.asynchronous.work.CryptOperationRunner;
+import com.amaze.filemanager.asynchronous.work.LegacyCryptCancellationCallback;
+import com.amaze.filemanager.asynchronous.work.LegacyCryptProgressCallback;
+import com.amaze.filemanager.asynchronous.work.OperationProgress;
+import com.amaze.filemanager.database.models.operations.EncryptRequest;
+import com.amaze.filemanager.database.models.operations.OperationSource;
 import com.amaze.filemanager.filesystem.FileProperties;
 import com.amaze.filemanager.filesystem.HybridFile;
 import com.amaze.filemanager.filesystem.HybridFileParcelable;
-import com.amaze.filemanager.filesystem.files.CryptUtil;
 import com.amaze.filemanager.ui.activities.MainActivity;
 import com.amaze.filemanager.ui.notifications.NotificationConstants;
 import com.amaze.filemanager.utils.ContextCompatExtKt;
@@ -266,14 +271,46 @@ public class EncryptService extends AbstractProgressiveService {
 
           // we're here to encrypt
           try {
-            new CryptUtil(
+            String targetPath =
+                new HybridFile(
+                        baseFile.getMode(),
+                        baseFile.getParent(context),
+                        targetFilename,
+                        baseFile.isDirectory())
+                    .getPath();
+            EncryptRequest request =
+                new EncryptRequest(
+                    baseFile.getPath(),
+                    targetPath,
+                    baseFile.getMode(),
+                    useAesCrypt,
+                    "legacy-compatibility",
+                    new OperationSource(
+                        baseFile.getPath(),
+                        baseFile.getMode(),
+                        baseFile.getName(context),
+                        baseFile.getSize(),
+                        baseFile.lastModified(),
+                        baseFile.isDirectory()));
+            CryptOperationRunner.runLegacy(
                 context,
-                baseFile,
-                progressHandler,
-                failedOps,
-                targetFilename,
-                useAesCrypt,
-                password);
+                request,
+                password == null ? new char[0] : password.toCharArray(),
+                new LegacyCryptProgressCallback() {
+                  @Override
+                  public void onProgress(OperationProgress progress) {
+                    if (progress.getCurrentItem() != null) {
+                      progressHandler.setFileName(progress.getCurrentItem());
+                    }
+                    ServiceWatcherUtil.position = progress.getBytesCompleted();
+                  }
+
+                  @Override
+                  public void onFailedSource(String path) {
+                    failedOps.add(new HybridFile(baseFile.getMode(), path));
+                  }
+                },
+                (LegacyCryptCancellationCallback) progressHandler::getCancelled);
           } catch (Exception e) {
             LOG.warn("failed to get crypt util instance", e);
             failedOps.add(baseFile);

@@ -22,8 +22,8 @@ package com.amaze.filemanager.asynchronous.services;
 
 import static android.app.PendingIntent.FLAG_UPDATE_CURRENT;
 
-import java.io.IOException;
 import java.util.ArrayList;
+import java.util.concurrent.CancellationException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,20 +32,18 @@ import com.amaze.filemanager.R;
 import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.asynchronous.asynctasks.DeleteTask;
 import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
+import com.amaze.filemanager.asynchronous.work.CopyOperationResult;
+import com.amaze.filemanager.asynchronous.work.CopyOperationRunner;
 import com.amaze.filemanager.database.CryptHandler;
 import com.amaze.filemanager.database.models.explorer.EncryptedEntry;
-import com.amaze.filemanager.fileoperations.exceptions.ShellNotRunningException;
+import com.amaze.filemanager.database.models.operations.ConflictSetting;
+import com.amaze.filemanager.database.models.operations.CopyRequest;
+import com.amaze.filemanager.database.models.operations.OperationSource;
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode;
-import com.amaze.filemanager.filesystem.FileProperties;
 import com.amaze.filemanager.filesystem.HybridFile;
 import com.amaze.filemanager.filesystem.HybridFileParcelable;
-import com.amaze.filemanager.filesystem.Operations;
 import com.amaze.filemanager.filesystem.files.CryptUtil;
 import com.amaze.filemanager.filesystem.files.FileUtils;
-import com.amaze.filemanager.filesystem.files.GenericCopyUtil;
-import com.amaze.filemanager.filesystem.files.MediaConnectionUtils;
-import com.amaze.filemanager.filesystem.root.CopyFilesCommand;
-import com.amaze.filemanager.filesystem.root.MoveFileCommand;
 import com.amaze.filemanager.ui.activities.MainActivity;
 import com.amaze.filemanager.ui.notifications.NotificationConstants;
 import com.amaze.filemanager.utils.ContextCompatExtKt;
@@ -240,7 +238,6 @@ public class CopyService extends AbstractProgressiveService {
     private Copy copy;
     private String targetPath;
     private final boolean isRootExplorer;
-    private int sourceProgress = 0;
 
     private DoInBackground(boolean isRootExplorer) {
       this.isRootExplorer = isRootExplorer;
@@ -254,6 +251,8 @@ public class CopyService extends AbstractProgressiveService {
       // finding total size on background thread (this is necessary condition for SMB!)
       long totalSize = FileUtils.getTotalBytes(sourceFiles, c);
       int totalSourceFiles = sourceFiles.size();
+      targetPath = p1[0].getString(TAG_COPY_TARGET);
+      move = p1[0].getBoolean(TAG_COPY_MOVE);
 
       progressHandler.setSourceSize(totalSourceFiles);
       progressHandler.setTotalSize(totalSize);
@@ -264,11 +263,9 @@ public class CopyService extends AbstractProgressiveService {
 
       addFirstDatapoint(sourceFiles.get(0).getName(c), sourceFiles.size(), totalSize, move);
 
-      targetPath = p1[0].getString(TAG_COPY_TARGET);
-      move = p1[0].getBoolean(TAG_COPY_MOVE);
       OpenMode openMode = OpenMode.getOpenMode(p1[0].getInt(TAG_COPY_OPEN_MODE));
       copy = new Copy();
-      copy.execute(sourceFiles, targetPath, move, openMode);
+      copy.execute(sourceFiles, targetPath, move, openMode, isRootExplorer);
 
       if (copy.failedFOps.size() == 0) {
 
@@ -352,184 +349,67 @@ public class CopyService extends AbstractProgressiveService {
     class Copy {
 
       ArrayList<HybridFile> failedFOps;
-      ArrayList<HybridFileParcelable> toDelete;
 
       Copy() {
         failedFOps = new ArrayList<>();
-        toDelete = new ArrayList<>();
       }
 
-      /**
-       * Method iterate through files to be copied
-       *
-       * @param mode target file open mode (current path's open mode)
-       */
       public void execute(
           final ArrayList<HybridFileParcelable> sourceFiles,
           final String targetPath,
           final boolean move,
-          OpenMode mode) {
-
-        // initial start of copy, initiate the watcher
+          OpenMode mode,
+          boolean rootExplorer) {
         watcherUtil.watch(CopyService.this);
-
-        if (FileProperties.checkFolder((targetPath), c) == 1) {
-          for (int i = 0; i < sourceFiles.size(); i++) {
-            sourceProgress = i;
-            HybridFileParcelable f1 = (sourceFiles.get(i));
-
-            try {
-
-              HybridFile hFile;
-              if (targetPath.contains(getExternalCacheDir().getPath())) {
-                // the target open mode is not the one we're currently in!
-                // we're processing the file for cache
-                hFile =
-                    new HybridFile(
-                        OpenMode.FILE, targetPath, sourceFiles.get(i).getName(c), f1.isDirectory());
-              } else {
-
-                // the target open mode is where we're currently at
-                hFile =
-                    new HybridFile(
-                        mode, targetPath, sourceFiles.get(i).getName(c), f1.isDirectory());
-              }
-
-              if (!progressHandler.getCancelled()) {
-
-                if ((f1.getMode() == OpenMode.ROOT || mode == OpenMode.ROOT) && isRootExplorer) {
-                  // either source or target are in root
-                  LOG.debug("either source or target are in root");
-                  progressHandler.setSourceFilesProcessed(++sourceProgress);
-                  copyRoot(f1, hFile, move);
-                  continue;
-                }
-                progressHandler.setSourceFilesProcessed(++sourceProgress);
-                copyFiles((f1), hFile, progressHandler);
-              } else {
-                break;
-              }
-            } catch (Exception e) {
-              LOG.error("Got exception checkout: " + f1.getPath(), e);
-
-              failedFOps.add(sourceFiles.get(i));
-              for (int j = i + 1; j < sourceFiles.size(); j++) failedFOps.add(sourceFiles.get(j));
-              break;
-            }
-          }
-
-        } else if (isRootExplorer) {
-          for (int i = 0; i < sourceFiles.size(); i++) {
-            if (!progressHandler.getCancelled()) {
-              HybridFile hFile =
-                  new HybridFile(
-                      mode,
-                      targetPath,
-                      sourceFiles.get(i).getName(c),
-                      sourceFiles.get(i).isDirectory());
-              progressHandler.setSourceFilesProcessed(++sourceProgress);
-              progressHandler.setFileName(sourceFiles.get(i).getName(c));
-              copyRoot(sourceFiles.get(i), hFile, move);
-              /*if(checkFiles(new HybridFile(sourceFiles.get(i).getMode(),path),
-              new HybridFile(OpenMode.ROOT,targetPath+"/"+name))){
-                  failedFOps.add(sourceFiles.get(i));
-              }*/
-            }
-          }
-        } else {
-          failedFOps.addAll(sourceFiles);
-          return;
+        ArrayList<OperationSource> sources = new ArrayList<>();
+        ArrayList<String> sourcePaths = new ArrayList<>();
+        for (HybridFileParcelable source : sourceFiles) {
+          sources.add(
+              new OperationSource(
+                  source.getPath(),
+                  source.getMode(),
+                  source.getName(c),
+                  source.getSize(),
+                  source.lastModified(),
+                  source.isDirectory()));
+          sourcePaths.add(source.getPath());
         }
-
-        // making sure to delete files after copy operation is done
-        // and not if the copy was cancelled
-        if (move && !progressHandler.getCancelled()) {
-          ArrayList<HybridFileParcelable> toDelete = new ArrayList<>();
-          for (HybridFileParcelable a : sourceFiles) {
-            if (!failedFOps.contains(a)) toDelete.add(a);
-          }
-          new DeleteTask(c, true).execute((toDelete));
-        }
-      }
-
-      void copyRoot(HybridFileParcelable sourceFile, HybridFile targetFile, boolean move) {
-
+        OpenMode targetMode =
+            targetPath.contains(getExternalCacheDir().getPath()) ? OpenMode.FILE : mode;
+        CopyRequest request =
+            new CopyRequest(
+                sourcePaths,
+                targetPath,
+                move,
+                targetMode,
+                rootExplorer,
+                ConflictSetting.OVERWRITE,
+                sources);
         try {
-          if (!move) {
-            CopyFilesCommand.INSTANCE.copyFiles(sourceFile.getPath(), targetFile.getPath());
-          } else {
-            MoveFileCommand.INSTANCE.moveFile(sourceFile.getPath(), targetFile.getPath());
+          CopyOperationResult result =
+              CopyOperationRunner.runLegacy(
+                  c,
+                  request,
+                  progress -> {
+                    if (progress.getCurrentItem() != null) {
+                      progressHandler.setFileName(progress.getCurrentItem());
+                    }
+                    progressHandler.setSourceFilesProcessed((int) progress.getItemsCompleted());
+                    ServiceWatcherUtil.position = progress.getBytesCompleted();
+                  },
+                  progressHandler::getCancelled,
+                  () -> AppConfig.toast(c, c.getString(R.string.copy_low_memory)));
+          for (String failedPath : result.getFailedSourcePaths()) {
+            for (HybridFileParcelable source : sourceFiles) {
+              if (source.getPath().equals(failedPath)) failedFOps.add(source);
+            }
           }
-          ServiceWatcherUtil.position += sourceFile.getSize();
-        } catch (ShellNotRunningException e) {
-          LOG.warn(
-              "failed to copy root file source: {} dest: {}",
-              sourceFile.getPath(),
-              targetFile.getPath(),
-              e);
-          failedFOps.add(sourceFile);
-        }
-        MediaConnectionUtils.scanFiles(c, new HybridFile[] {targetFile});
-      }
-
-      private void copyFiles(
-          final HybridFileParcelable sourceFile,
-          final HybridFile targetFile,
-          final ProgressHandler progressHandler)
-          throws IOException {
-
-        if (progressHandler.getCancelled()) return;
-        if (sourceFile.isDirectory()) {
-
-          // various checks
-          // 1. source file and target file doesn't end up in loop
-          // 2. source file has a valid name or not
-          if (!Operations.isFileNameValid(sourceFile.getName(c))
-              || Operations.isCopyLoopPossible(sourceFile, targetFile)) {
-            failedFOps.add(sourceFile);
-            return;
+          if (move && result.getFailedSourcePaths().isEmpty() && !progressHandler.getCancelled()) {
+            new DeleteTask(c, true).execute(sourceFiles);
           }
-          if (!targetFile.exists()) {
-            targetFile.mkdir(c);
-          }
-          targetFile.setLastModified(sourceFile.lastModified());
-
-          if (progressHandler.getCancelled()) return;
-          sourceFile.forEachChildrenFile(
-              c,
-              false,
-              file -> {
-                HybridFile destFile =
-                    new HybridFile(
-                        targetFile.getMode(),
-                        targetFile.getPath(),
-                        file.getName(c),
-                        file.isDirectory());
-                try {
-                  copyFiles(file, destFile, progressHandler);
-                  destFile.setLastModified(file.lastModified());
-                } catch (IOException e) {
-                  throw new IllegalStateException(e); // throw unchecked exception, no throws needed
-                }
-              });
-        } else {
-          if (!Operations.isFileNameValid(sourceFile.getName(c))) {
-            failedFOps.add(sourceFile);
-            return;
-          }
-
-          GenericCopyUtil copyUtil = new GenericCopyUtil(c, progressHandler);
-
-          progressHandler.setFileName(sourceFile.getName(c));
-          copyUtil.copy(
-              sourceFile,
-              targetFile,
-              () -> {
-                // we ran out of memory to map the whole channel, let's switch to streams
-                AppConfig.toast(c, c.getString(R.string.copy_low_memory));
-              },
-              ServiceWatcherUtil.UPDATE_POSITION);
-          targetFile.setLastModified(sourceFile.lastModified());
+        } catch (CancellationException exception) {
+          LOG.debug("Copy operation was cancelled");
+          failedFOps.addAll(sourceFiles);
         }
       }
     }

@@ -30,6 +30,7 @@ import com.amaze.filemanager.database.models.operations.DecryptRequest
 import com.amaze.filemanager.database.models.operations.EncryptRequest
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.database.models.operations.OperationProgressSampleEntity
+import com.amaze.filemanager.database.models.operations.OperationSource
 import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.database.models.operations.ZipRequest
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode
@@ -83,6 +84,17 @@ class OperationRepositoryTest {
                         openMode = OpenMode.UNKNOWN,
                         rootExplorer = true,
                         conflictSetting = ConflictSetting.RENAME,
+                        sources =
+                            listOf(
+                                OperationSource(
+                                    path = "/source/a",
+                                    openMode = OpenMode.FILE,
+                                    name = "a",
+                                    size = 42L,
+                                    lastModified = 1_000L,
+                                    isDirectory = false,
+                                ),
+                            ),
                     ),
                     EncryptRequest(
                         sourcePath = "/source/plain",
@@ -90,12 +102,30 @@ class OperationRepositoryTest {
                         openMode = OpenMode.UNKNOWN,
                         aesCryptMode = true,
                         credentialReference = "credential-reference",
+                        source =
+                            OperationSource(
+                                path = "/source/plain",
+                                openMode = OpenMode.FILE,
+                                name = "plain",
+                                size = 15L,
+                                lastModified = 1_000L,
+                                isDirectory = false,
+                            ),
                     ),
                     DecryptRequest(
                         sourcePath = "/source/encrypted",
                         targetPath = "/target/plain",
                         openMode = OpenMode.UNKNOWN,
                         credentialReference = "credential-reference",
+                        source =
+                            OperationSource(
+                                path = "/source/encrypted",
+                                openMode = OpenMode.FILE,
+                                name = "encrypted",
+                                size = 64L,
+                                lastModified = 1_000L,
+                                isDirectory = false,
+                            ),
                     ),
                     ExtractRequest(
                         archivePath = "/source/archive.zip",
