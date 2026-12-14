@@ -1,0 +1,180 @@
+/*
+ * Copyright (C) 2014-2026 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.asynchronous.work
+
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.amaze.filemanager.R
+import com.amaze.filemanager.application.AppConfig
+import com.amaze.filemanager.database.OperationRepository
+import com.amaze.filemanager.database.models.operations.ExtractRequest
+import com.amaze.filemanager.database.models.operations.OperationState
+import com.amaze.filemanager.database.models.operations.OperationType
+import com.amaze.filemanager.ui.activities.MainActivity
+import com.amaze.filemanager.utils.security.OperationCredentialUnavailableException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import org.apache.commons.compress.PasswordRequiredException
+import org.slf4j.LoggerFactory
+
+class ExtractWorker(
+    context: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(context, params) {
+    private val repository = OperationRepository((applicationContext as AppConfig).operationDatabase)
+    private val credentialStore = OperationCredentialStoreFactory.create(applicationContext)
+
+    override suspend fun doWork(): Result {
+        val operationId = inputData.getString(INPUT_OPERATION_ID)
+        if (operationId.isNullOrBlank()) {
+            log.error("Extraction work is missing its operation ID")
+            return Result.failure()
+        }
+        var claimed = false
+        var credential: CharArray? = null
+        var controller: OperationNotificationController? = null
+        var reporter: WorkerOperationProgressReporter? = null
+        var request: ExtractRequest? = null
+        var failure: Exception? = null
+        var cancelled = false
+        try {
+            val operation =
+                repository.getOperation(operationId)
+                    ?: throw IllegalStateException("Extraction operation record is missing.")
+            check(operation.type == OperationType.EXTRACT) { "Operation is not an extraction." }
+            if (operation.state.isTerminal) return Result.failure()
+            check(repository.claimQueuedOperation(operationId)) {
+                "Extraction operation is no longer queued."
+            }
+            claimed = true
+            request =
+                repository.loadRequest(operationId) as? ExtractRequest
+                    ?: throw IllegalStateException("Stored extraction request is missing or invalid.")
+            request.validate()
+            check(request.credentialReference == null || request.credentialReference == operationId) {
+                "Extraction credential reference does not match its operation."
+            }
+            val notification = OperationNotificationController(applicationContext, operation)
+            controller = notification
+            setForeground(notification.foregroundInfo())
+            if (request.credentialReference != null) {
+                credential =
+                    credentialStore.read(operationId)
+                        ?: throw OperationCredentialUnavailableException(
+                            "The saved credential is unavailable. Re-enter it to retry this operation.",
+                        )
+            }
+            val progress =
+                WorkerOperationProgressReporter(
+                    operationId = operationId,
+                    repository = repository,
+                    setWorkProgress = { setProgress(it) },
+                    notificationUpdater = notification,
+                    elapsedRealtime = SystemClock::elapsedRealtime,
+                    wallClockMillis = System::currentTimeMillis,
+                    watchdogScope = CoroutineScope(currentCoroutineContext()),
+                )
+            reporter = progress
+            val result =
+                ExtractOperationRunner(
+                    applicationContext,
+                    progress,
+                    WorkerOperationCancellationChecker(operationId, repository) { isStopped },
+                ).run(request, credential)
+                    ?: throw IllegalStateException("Archive type is not supported.")
+            if (result.invalidArchiveEntries.isNotEmpty()) {
+                throw InvalidArchiveEntriesException()
+            }
+        } catch (exception: CancellationException) {
+            cancelled = true
+        } catch (exception: Exception) {
+            failure = exception
+            log.error("Extraction failed ({})", exception.javaClass.simpleName)
+        } finally {
+            reporter?.stopMonitoring()
+            credential?.fill('\u0000')
+            if (claimed) {
+                try {
+                    withContext(NonCancellable) { credentialStore.delete(operationId) }
+                } catch (exception: Exception) {
+                    if (failure == null) failure = exception else failure?.addSuppressed(exception)
+                }
+            }
+        }
+        return withContext(NonCancellable) {
+            if (!claimed) return@withContext Result.failure()
+            if (cancelled && failure == null) {
+                repository.markCancelled(operationId)
+                controller?.cancelNotification()
+                return@withContext Result.failure()
+            }
+            val error = failure
+            if (error != null) {
+                val code =
+                    if (error is PasswordRequiredException) {
+                        FAILURE_CODE_PASSWORD
+                    } else {
+                        FAILURE_CODE_EXTRACT
+                    }
+                val summary =
+                    applicationContext.getString(
+                        when (error) {
+                            is PasswordRequiredException -> R.string.archive_password_prompt
+                            is InvalidArchiveEntriesException -> R.string.multiple_invalid_archive_entries
+                            else -> R.string.error_cant_decompress_that_file
+                        },
+                    )
+                check(repository.finishOperation(operationId, OperationState.FAILED, code, summary)) {
+                    "Unable to persist extraction failure."
+                }
+                controller?.notifyFailure(summary)
+                return@withContext Result.failure(workDataOf(OUTPUT_FAILURE_CODE to code))
+            }
+            check(repository.finishOperation(operationId, OperationState.SUCCEEDED)) {
+                "Unable to persist extraction success."
+            }
+            controller?.cancelNotification()
+            applicationContext.sendBroadcast(
+                Intent(MainActivity.KEY_INTENT_LOAD_LIST)
+                    .putExtra(MainActivity.KEY_INTENT_LOAD_LIST_FILE, request?.outputDirectory)
+                    .setPackage(applicationContext.packageName),
+            )
+            Result.success()
+        }
+    }
+
+    private class InvalidArchiveEntriesException : IllegalStateException()
+
+    companion object {
+        const val INPUT_OPERATION_ID = "operation_id"
+        const val OUTPUT_FAILURE_CODE = "failure_code"
+        const val FAILURE_CODE_PASSWORD = "extract_password_required"
+        private const val FAILURE_CODE_EXTRACT = "extract_failed"
+        private val log = LoggerFactory.getLogger(ExtractWorker::class.java)
+    }
+}

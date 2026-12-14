@@ -35,6 +35,7 @@ import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.utils.security.OperationCredentialStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,23 +102,33 @@ class CryptoOperationScheduler(
         repository.createOperation(request, displayName, operationId)
         try {
             credential?.let { credentialStore.store(operationId, it) }
-            check(repository.attachWorkId(operationId, workRequest.id.toString())) {
-                "Unable to associate crypto work with its operation."
+            if (repository.getOperation(operationId)?.state == OperationState.CANCELLED) {
+                credentialStore.delete(operationId)
+                return operationId
+            }
+            if (!repository.attachWorkId(operationId, workRequest.id.toString())) {
+                if (repository.getOperation(operationId)?.state == OperationState.CANCELLED) {
+                    credentialStore.delete(operationId)
+                    return operationId
+                }
+                error("Unable to associate crypto work with its operation.")
             }
             enqueueWork(uniqueWorkName(operationId), workRequest)
         } catch (exception: Exception) {
-            try {
-                credentialStore.delete(operationId)
-            } catch (cleanupException: Exception) {
-                exception.addSuppressed(cleanupException)
+            withContext(NonCancellable) {
+                try {
+                    credentialStore.delete(operationId)
+                } catch (cleanupException: Exception) {
+                    exception.addSuppressed(cleanupException)
+                }
+                repository.finishOperation(
+                    operationId,
+                    OperationState.FAILED,
+                    failureCode = FAILURE_CODE_ENQUEUE,
+                    failureSummary = exception.message ?: "Unable to schedule the crypto operation.",
+                    failedItemsJson = gson.toJson(requestSources(request)),
+                )
             }
-            repository.finishOperation(
-                operationId,
-                OperationState.FAILED,
-                failureCode = FAILURE_CODE_ENQUEUE,
-                failureSummary = exception.message ?: "Unable to schedule the crypto operation.",
-                failedItemsJson = gson.toJson(requestSources(request)),
-            )
             throw exception
         }
         return operationId

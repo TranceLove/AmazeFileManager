@@ -148,6 +148,7 @@ data class ExtractRequest(
     val selectedEntries: List<String>,
     val outputDirectory: String,
     val overwriteExisting: Boolean,
+    val credentialReference: String? = null,
 ) : OperationRequest {
     override val type = OperationType.EXTRACT
 
@@ -155,6 +156,9 @@ data class ExtractRequest(
         require(archivePath.isNotBlank()) { "An archive path is required." }
         require(selectedEntries.all(String::isNotBlank)) { "Selected entries must not be blank." }
         require(outputDirectory.isNotBlank()) { "An output directory is required." }
+        require(credentialReference == null || credentialReference.isNotBlank()) {
+            "A credential reference must not be blank."
+        }
     }
 }
 

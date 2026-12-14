@@ -29,7 +29,11 @@ import com.amaze.filemanager.database.models.operations.OperationSource
 import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode
 import com.amaze.filemanager.utils.security.OperationCredentialStore
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,6 +95,49 @@ class CryptoOperationSchedulerTest {
             } finally {
                 directory.deleteRecursively()
             }
+        }
+
+    @Test
+    fun coroutineCancellationStillDeletesStoredCredentialAndFinishesOperation(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val credentials = InMemoryCredentialStore()
+            var operationId: String? = null
+            val cancellingStore =
+                object : OperationCredentialStore by credentials {
+                    override suspend fun store(
+                        id: String,
+                        credential: CharArray,
+                    ) {
+                        operationId = id
+                        credentials.store(id, credential)
+                        currentCoroutineContext().cancel()
+                        yield()
+                    }
+
+                    override suspend fun delete(operationId: String) {
+                        yield()
+                        credentials.delete(operationId)
+                    }
+                }
+            val scheduler = CryptoOperationScheduler(repository, cancellingStore) { _, _ -> error("Unexpected enqueue") }
+            val source = File(context.cacheDir, "source.txt")
+            val password = "password".toCharArray()
+            val job =
+                launch {
+                    scheduler.enqueueEncrypt(
+                        encryptRequest(source, File(context.cacheDir, "output.aes")),
+                        password,
+                        source.name,
+                    )
+                }
+            job.join()
+
+            val id = requireNotNull(operationId)
+            assertEquals(OperationState.FAILED, repository.getOperation(id)?.state)
+            assertEquals(null, credentials.read(id))
+            assertArrayEquals(CharArray(password.size), password)
         }
 
     private fun encryptRequest(

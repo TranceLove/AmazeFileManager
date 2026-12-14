@@ -21,10 +21,7 @@
 package com.amaze.filemanager.filesystem.compressed.extractcontents.helpers
 
 import android.content.Context
-import com.amaze.filemanager.R
-import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition
-import com.amaze.filemanager.filesystem.FileUtil
 import com.amaze.filemanager.filesystem.MakeDirectoryOperation
 import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor
 import com.amaze.filemanager.filesystem.compressed.sevenz.SevenZArchiveEntry
@@ -117,47 +114,35 @@ class SevenZipExtractor(
         if (!outputFile.parentFile.exists()) {
             MakeDirectoryOperation.mkdir(outputFile.parentFile, context)
         }
-        FileUtil.getOutputStream(outputFile, context)?.let { fileOutputStream ->
-            BufferedOutputStream(fileOutputStream).runCatching {
-                val content = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
-                var progress: Long = 0
-                while (progress < entry.size) {
-                    if (listener.isCancelled) break
-                    var length: Int
-                    val bytesLeft = java.lang.Long.valueOf(entry.size - progress).toInt()
-                    length =
-                        sevenzFile.read(
-                            content,
-                            0,
-                            if (bytesLeft > GenericCopyUtil.DEFAULT_BUFFER_SIZE) {
-                                GenericCopyUtil.DEFAULT_BUFFER_SIZE
-                            } else {
-                                bytesLeft
-                            },
-                        )
-                    write(content, 0, length)
-                    updatePosition.updatePosition(length.toLong())
-                    progress += length.toLong()
-                }
-                close()
-                val lastModifiedDate =
-                    try {
-                        entry.lastModifiedDate.time
-                    } catch (e: UnsupportedOperationException) {
-                        LOG.warn("Unable to get modified date for 7zip file")
-                        System.currentTimeMillis()
-                    }
-                outputFile.setLastModified(lastModifiedDate)
+        BufferedOutputStream(openArchiveOutput(outputFile, entry.name)).use { outputStream ->
+            val content = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
+            var progress: Long = 0
+            while (progress < entry.size) {
+                if (listener.isCancelled) break
+                var length: Int
+                val bytesLeft = java.lang.Long.valueOf(entry.size - progress).toInt()
+                length =
+                    sevenzFile.read(
+                        content,
+                        0,
+                        if (bytesLeft > GenericCopyUtil.DEFAULT_BUFFER_SIZE) {
+                            GenericCopyUtil.DEFAULT_BUFFER_SIZE
+                        } else {
+                            bytesLeft
+                        },
+                    )
+                outputStream.write(content, 0, length)
+                updatePosition.updatePosition(length.toLong())
+                progress += length.toLong()
             }
-        }?.onFailure {
-            throw it
-        } ?: AppConfig.toast(
-            context,
-            context.getString(
-                R.string.error_archive_cannot_extract,
-                entry.name,
-                outputDir,
-            ),
-        )
+        }
+        val lastModifiedDate =
+            try {
+                entry.lastModifiedDate.time
+            } catch (e: UnsupportedOperationException) {
+                LOG.warn("Unable to get modified date for 7zip file")
+                System.currentTimeMillis()
+            }
+        outputFile.setLastModified(lastModifiedDate)
     }
 }

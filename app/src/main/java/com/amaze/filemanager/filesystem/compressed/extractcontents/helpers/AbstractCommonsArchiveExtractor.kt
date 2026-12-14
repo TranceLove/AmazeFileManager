@@ -21,10 +21,7 @@
 package com.amaze.filemanager.filesystem.compressed.extractcontents.helpers
 
 import android.content.Context
-import com.amaze.filemanager.R
-import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition
-import com.amaze.filemanager.filesystem.FileUtil
 import com.amaze.filemanager.filesystem.MakeDirectoryOperation
 import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor
 import com.amaze.filemanager.filesystem.files.GenericCopyUtil
@@ -109,25 +106,15 @@ abstract class AbstractCommonsArchiveExtractor(
         if (false == outputFile.parentFile?.exists()) {
             MakeDirectoryOperation.mkdir(outputFile.parentFile, context)
         }
-        FileUtil.getOutputStream(outputFile, context)?.let { fileOutputStream ->
-            BufferedOutputStream(fileOutputStream).run {
-                var len: Int
-                val buf = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
-                while (inputStream.read(buf).also { len = it } != -1) {
-                    if (listener.isCancelled) break
-                    write(buf, 0, len)
-                    updatePosition.updatePosition(len.toLong())
-                }
-                close()
-                outputFile.setLastModified(entry.lastModifiedDate.time)
+        BufferedOutputStream(openArchiveOutput(outputFile, entry.name)).use { outputStream ->
+            var len: Int
+            val buf = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
+            while (inputStream.read(buf).also { len = it } != -1) {
+                if (listener.isCancelled) break
+                outputStream.write(buf, 0, len)
+                updatePosition.updatePosition(len.toLong())
             }
-        } ?: AppConfig.toast(
-            context,
-            context.getString(
-                R.string.error_archive_cannot_extract,
-                entry.name,
-                outputDir,
-            ),
-        )
+        }
+        outputFile.setLastModified(entry.lastModifiedDate.time)
     }
 }

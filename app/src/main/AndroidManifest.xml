@@ -274,6 +274,11 @@
             </intent-filter>
         </activity-alias>
 
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <service android:name=".asynchronous.services.ExtractService"
             android:label="Extracting"
             android:foregroundServiceType="dataSync" />

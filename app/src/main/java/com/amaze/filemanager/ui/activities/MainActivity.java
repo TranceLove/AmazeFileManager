@@ -294,6 +294,7 @@ public class MainActivity extends PermissionsActivity
   public static final int REQUEST_CODE_SAF = 223;
 
   public static final String KEY_INTENT_PROCESS_VIEWER = "openprocesses";
+  private static final String KEY_HAD_STORAGE_PERMISSION = "had_storage_permission";
   public static final String TAG_INTENT_FILTER_FAILED_OPS = "failedOps";
   public static final String TAG_INTENT_FILTER_GENERAL = "general_communications";
   public static final String ARGS_KEY_LOADER = "loader_cloud_args_service";
@@ -348,6 +349,10 @@ public class MainActivity extends PermissionsActivity
   public void onCreate(final Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.main_toolbar);
+    hadStoragePermission =
+        savedInstanceState == null
+            ? checkStoragePermission()
+            : savedInstanceState.getBoolean(KEY_HAD_STORAGE_PERMISSION, checkStoragePermission());
 
     intent = getIntent();
 
@@ -1376,6 +1381,7 @@ public class MainActivity extends PermissionsActivity
   @Override
   protected void onSaveInstanceState(Bundle outState) {
     super.onSaveInstanceState(outState);
+    outState.putBoolean(KEY_HAD_STORAGE_PERMISSION, hadStoragePermission);
     outState.putInt(KEY_DRAWER_SELECTED, getDrawer().getDrawerSelectedItem());
     outState.putBoolean(KEY_SELECTED_LIST_ITEM, listItemSelected);
     if (pasteHelper != null) {

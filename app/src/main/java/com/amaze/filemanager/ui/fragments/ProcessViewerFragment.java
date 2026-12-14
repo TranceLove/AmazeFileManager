@@ -358,7 +358,8 @@ public class ProcessViewerFragment extends Fragment {
         || type == OperationType.COPY
         || type == OperationType.MOVE
         || type == OperationType.ENCRYPT
-        || type == OperationType.DECRYPT;
+        || type == OperationType.DECRYPT
+        || type == OperationType.EXTRACT;
   }
 
   private void renderPersistedOperation() {
@@ -496,7 +497,9 @@ public class ProcessViewerFragment extends Fragment {
   }
 
   private void setupOperationDrawable() {
-    boolean isZip = displayedOperation.getType() == OperationType.ZIP;
+    boolean isArchive =
+        displayedOperation.getType() == OperationType.ZIP
+            || displayedOperation.getType() == OperationType.EXTRACT;
     boolean isEncrypt = displayedOperation.getType() == OperationType.ENCRYPT;
     boolean isDecrypt = displayedOperation.getType() == OperationType.DECRYPT;
     if (mainActivity.getAppTheme().equals(AppTheme.DARK)
@@ -504,7 +507,7 @@ public class ProcessViewerFragment extends Fragment {
       binding.progressImage.setImageDrawable(
           ContextCompat.getDrawable(
               requireContext(),
-              isZip
+              isArchive
                   ? R.drawable.ic_zip_box_white
                   : isEncrypt
                       ? R.drawable.ic_folder_lock_white_36dp
@@ -515,7 +518,7 @@ public class ProcessViewerFragment extends Fragment {
       binding.progressImage.setImageDrawable(
           ContextCompat.getDrawable(
               requireContext(),
-              isZip
+              isArchive
                   ? R.drawable.ic_zip_box_grey
                   : isEncrypt
                       ? R.drawable.ic_folder_lock_grey600_36dp
@@ -530,6 +533,7 @@ public class ProcessViewerFragment extends Fragment {
     if (type == OperationType.COPY) return R.string.copying;
     if (type == OperationType.ENCRYPT) return R.string.crypt_encrypting;
     if (type == OperationType.DECRYPT) return R.string.crypt_decrypting;
+    if (type == OperationType.EXTRACT) return R.string.extracting;
     return R.string.compressing;
   }
 

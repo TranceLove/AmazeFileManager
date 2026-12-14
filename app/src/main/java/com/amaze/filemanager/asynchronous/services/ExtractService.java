@@ -292,7 +292,8 @@ public class ExtractService extends AbstractProgressiveService {
                           ? java.util.Collections.emptyList()
                           : Arrays.asList(selectedEntries),
                       extractionPath,
-                      true),
+                      true,
+                      null),
                   progress -> {
                     progressHandler.setTotalSize(
                         progress.getBytesTotal() == null
@@ -343,6 +344,9 @@ public class ExtractService extends AbstractProgressiveService {
                   : getString(
                       R.string.error_bad_archive_with_info, compressedPath, e.getMessage()));
           return true;
+        } catch (Extractor.OutputFileException e) {
+          AppConfig.toast(getApplicationContext(), e.getMessage());
+          return false;
         } catch (CorruptedInputException e) {
           LOG.debug("Corrupted LZMA input", e);
           return false;

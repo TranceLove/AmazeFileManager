@@ -25,13 +25,16 @@ import static com.amaze.filemanager.filesystem.compressed.CompressedHelper.SEPAR
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 
+import com.amaze.filemanager.R;
 import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache;
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition;
+import com.amaze.filemanager.filesystem.FileUtil;
 
 import android.content.Context;
 
@@ -103,6 +106,15 @@ public abstract class Extractor {
     return invalidArchiveEntries;
   }
 
+  protected OutputStream openArchiveOutput(File outputFile, String entryName) throws IOException {
+    OutputStream stream = FileUtil.getOutputStream(outputFile, context);
+    if (stream == null) {
+      throw new OutputFileException(
+          context.getString(R.string.error_archive_cannot_extract, entryName, outputPath));
+    }
+    return stream;
+  }
+
   protected abstract void extractWithFilter(@NonNull Filter filter) throws IOException;
 
   protected interface Filter {
@@ -152,6 +164,12 @@ public abstract class Extractor {
   }
 
   public static class EmptyArchiveNotice extends IOException {}
+
+  public static class OutputFileException extends IOException {
+    public OutputFileException(String message) {
+      super(message);
+    }
+  }
 
   public static class BadArchiveNotice extends IOException {
     public BadArchiveNotice(@NonNull Throwable reason) {

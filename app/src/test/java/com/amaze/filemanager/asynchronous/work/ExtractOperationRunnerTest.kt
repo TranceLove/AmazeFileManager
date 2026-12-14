@@ -24,13 +24,19 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache
+import com.amaze.filemanager.filesystem.FileUtil
 import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.model.ZipParameters
 import net.lingala.zip4j.model.enums.EncryptionMethod
 import org.apache.commons.compress.PasswordRequiredException
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,6 +49,7 @@ import java.io.FileOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -82,6 +89,30 @@ class ExtractOperationRunnerTest {
                 assertFalse(File(output, "skipped.txt").exists())
                 assertTrue(progress.any { it.bytesCompleted == 6L })
                 assertEquals(1L, progress.last().itemsCompleted)
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun extractionOverwritesExistingOutputWhenRequested() =
+        runBlocking {
+            val directory = createTempDirectory()
+            try {
+                val archive = File(directory, "source.zip").also(::createArchive)
+                val output = File(directory, "output").apply { mkdirs() }
+                val existing = File(output, "chosen.txt").apply { writeText("old content") }
+                val runner =
+                    ExtractOperationRunner(
+                        context,
+                        RecordingProgressReporter(CopyOnWriteArrayList()),
+                        cancellationChecker { false },
+                    )
+
+                runner.run(ExtractRequest(archive.absolutePath, listOf("chosen.txt"), output.absolutePath, true))
+
+                assertEquals("chosen", existing.readText())
+                assertFalse(File(output, "skipped.txt").exists())
             } finally {
                 directory.deleteRecursively()
             }
@@ -203,6 +234,48 @@ class ExtractOperationRunnerTest {
                 assertTrue(cancellationRequested.get())
                 assertTrue(chunksWritten.get() < 100)
             } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun unavailableOutputStreamFailsExtractionForSupportedArchiveTypes() =
+        runBlocking {
+            val directory = createTempDirectory()
+            val output = File(directory, "output").apply { mkdirs() }
+            val zip = File(directory, "source.zip").also(::createArchive)
+            val tar = File(directory, "source.tar")
+            val gzip = File(directory, "source.gz")
+            val sevenZip = File(directory, "source.7z")
+            try {
+                TarArchiveOutputStream(FileOutputStream(tar)).use { archive ->
+                    val content = "archive content".toByteArray()
+                    val entry = TarArchiveEntry("content.txt").apply { size = content.size.toLong() }
+                    archive.putArchiveEntry(entry)
+                    archive.write(content)
+                    archive.closeArchiveEntry()
+                }
+                GZIPOutputStream(FileOutputStream(gzip)).use { it.write("archive content".toByteArray()) }
+                requireNotNull(javaClass.getResourceAsStream("/test-archive.7z")).use { input ->
+                    sevenZip.outputStream().use { input.copyTo(it) }
+                }
+                val runner =
+                    ExtractOperationRunner(
+                        context,
+                        RecordingProgressReporter(CopyOnWriteArrayList()),
+                        cancellationChecker { false },
+                    )
+                mockkStatic(FileUtil::class)
+                every { FileUtil.getOutputStream(any(), any()) } returns null
+                for (archive in listOf(zip, tar, gzip, sevenZip)) {
+                    val failure =
+                        runCatching {
+                            runner.run(ExtractRequest(archive.absolutePath, emptyList(), output.absolutePath, true))
+                        }.exceptionOrNull()
+                    assertTrue("${archive.extension} returned $failure", failure is Extractor.OutputFileException)
+                }
+            } finally {
+                unmockkStatic(FileUtil::class)
                 directory.deleteRecursively()
             }
         }

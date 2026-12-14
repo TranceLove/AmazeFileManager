@@ -21,10 +21,7 @@
 package com.amaze.filemanager.filesystem.compressed.extractcontents.helpers
 
 import android.content.Context
-import com.amaze.filemanager.R
-import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition
-import com.amaze.filemanager.filesystem.FileUtil
 import com.amaze.filemanager.filesystem.MakeDirectoryOperation
 import com.amaze.filemanager.filesystem.compressed.CompressedHelper
 import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor
@@ -118,29 +115,19 @@ class ZipExtractor(
             MakeDirectoryOperation.mkdir(outputFile.parentFile, context)
         }
         BufferedInputStream(zipFile.getInputStream(entry)).use { inputStream ->
-            FileUtil.getOutputStream(outputFile, context)?.let { fileOutputStream ->
-                BufferedOutputStream(fileOutputStream).run {
-                    var len: Int
-                    val buf = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
-                    while (inputStream.read(buf).also { len = it } != -1) {
-                        if (!listener.isCancelled) {
-                            write(buf, 0, len)
-                            updatePosition.updatePosition(len.toLong())
-                        } else {
-                            break
-                        }
+            BufferedOutputStream(openArchiveOutput(outputFile, entry.fileName)).use { outputStream ->
+                var len: Int
+                val buf = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
+                while (inputStream.read(buf).also { len = it } != -1) {
+                    if (!listener.isCancelled) {
+                        outputStream.write(buf, 0, len)
+                        updatePosition.updatePosition(len.toLong())
+                    } else {
+                        break
                     }
-                    close()
-                    outputFile.setLastModified(entry.lastModifiedTimeEpoch)
                 }
-            } ?: AppConfig.toast(
-                context,
-                context.getString(
-                    R.string.error_archive_cannot_extract,
-                    entry.fileName,
-                    outputDir,
-                ),
-            )
+            }
+            outputFile.setLastModified(entry.lastModifiedTimeEpoch)
         }
     }
 }

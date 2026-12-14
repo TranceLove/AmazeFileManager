@@ -26,6 +26,8 @@ import android.content.Intent
 import androidx.work.WorkManager
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationRepository
+import com.amaze.filemanager.database.models.operations.OperationState
+import com.amaze.filemanager.database.models.operations.OperationType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +58,19 @@ class OperationCancellationReceiver : BroadcastReceiver() {
                     return@launch
                 }
                 if (!repository.requestCancellation(operationId)) return@launch
+                val cancelledOperation = repository.getOperation(operationId)
+                if (
+                    cancelledOperation?.state == OperationState.CANCELLED &&
+                    cancelledOperation.type in setOf(OperationType.ENCRYPT, OperationType.DECRYPT, OperationType.EXTRACT)
+                ) {
+                    try {
+                        OperationCredentialStoreFactory.create(context.applicationContext).delete(operationId)
+                    } catch (exception: IllegalStateException) {
+                        log.error("Unable to remove the cancelled operation credential", exception)
+                    } catch (exception: SecurityException) {
+                        log.error("Unable to remove the cancelled operation credential", exception)
+                    }
+                }
                 operation.workId?.let { workId ->
                     try {
                         WorkManager.getInstance(context).cancelWorkById(UUID.fromString(workId))
