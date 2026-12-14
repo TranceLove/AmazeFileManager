@@ -40,11 +40,12 @@ import com.afollestad.materialdialogs.MaterialDialog;
 import com.amaze.filemanager.R;
 import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.asynchronous.asynctasks.DeleteTask;
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
-import com.amaze.filemanager.asynchronous.services.ZipService;
+import com.amaze.filemanager.asynchronous.work.ZipEnqueueCallback;
+import com.amaze.filemanager.asynchronous.work.ZipOperationScheduler;
 import com.amaze.filemanager.database.CloudHandler;
 import com.amaze.filemanager.database.CryptHandler;
 import com.amaze.filemanager.database.models.explorer.EncryptedEntry;
+import com.amaze.filemanager.database.models.operations.ZipRequest;
 import com.amaze.filemanager.fileoperations.filesystem.FolderState;
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode;
 import com.amaze.filemanager.filesystem.ExternalSdCardOperation;
@@ -504,10 +505,22 @@ public class MainActivityHelper {
       mainActivity.operation = COMPRESS;
       mainActivity.oparrayList = baseFiles;
     } else if (mode == 1) {
-      Intent intent2 = new Intent(mainActivity, ZipService.class);
-      intent2.putExtra(ZipService.KEY_COMPRESS_PATH, file.getPath());
-      intent2.putExtra(ZipService.KEY_COMPRESS_FILES, baseFiles);
-      ServiceWatcherUtil.runService(mainActivity, intent2);
+      ArrayList<String> sourcePaths = new ArrayList<>();
+      for (HybridFileParcelable baseFile : baseFiles) {
+        sourcePaths.add(baseFile.getPath());
+      }
+      ZipOperationScheduler.enqueueZip(
+          mainActivity,
+          new ZipRequest(sourcePaths, file.getPath(), null),
+          file.getName(),
+          new ZipEnqueueCallback() {
+            @Override
+            public void onFailure(Exception exception) {
+              LOG.error(
+                  "Unable to enqueue ZIP operation ({})", exception.getClass().getSimpleName());
+              Toast.makeText(mainActivity, R.string.error, Toast.LENGTH_SHORT).show();
+            }
+          });
     } else Toast.makeText(mainActivity, R.string.not_allowed, Toast.LENGTH_SHORT).show();
   }
 
