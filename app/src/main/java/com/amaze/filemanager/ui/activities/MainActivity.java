@@ -84,6 +84,7 @@ import com.amaze.filemanager.asynchronous.asynctasks.TaskKt;
 import com.amaze.filemanager.asynchronous.asynctasks.movecopy.MoveFilesTask;
 import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
 import com.amaze.filemanager.asynchronous.services.CopyService;
+import com.amaze.filemanager.asynchronous.work.OperationNotificationController;
 import com.amaze.filemanager.database.CloudContract;
 import com.amaze.filemanager.database.CloudHandler;
 import com.amaze.filemanager.database.SortHandler;
@@ -464,12 +465,24 @@ public class MainActivity extends PermissionsActivity
     initStatusBarResources(findViewById(R.id.drawer_layout));
   }
 
+  private ProcessViewerFragment createProcessViewerFragment(Intent sourceIntent) {
+    ProcessViewerFragment fragment = new ProcessViewerFragment();
+    String operationId =
+        sourceIntent.getStringExtra(OperationNotificationController.EXTRA_OPERATION_ID);
+    if (operationId != null) {
+      Bundle arguments = new Bundle();
+      arguments.putString(OperationNotificationController.EXTRA_OPERATION_ID, operationId);
+      fragment.setArguments(arguments);
+    }
+    return fragment;
+  }
+
   public void invalidateFragmentAndBundle(Bundle savedInstanceState, boolean isCloudRefresh) {
     if (savedInstanceState == null) {
       if (openProcesses) {
         FragmentTransaction transaction = getSupportFragmentManager().beginTransaction();
         transaction.replace(
-            R.id.content_frame, new ProcessViewerFragment(), KEY_INTENT_PROCESS_VIEWER);
+            R.id.content_frame, createProcessViewerFragment(intent), KEY_INTENT_PROCESS_VIEWER);
         // transaction.addToBackStack(null);
         openProcesses = false;
         // title.setText(utils.getString(con, R.string.process_viewer));
@@ -2064,7 +2077,7 @@ public class MainActivity extends PermissionsActivity
     } else if ((openProcesses = i.getBooleanExtra(KEY_INTENT_PROCESS_VIEWER, false))) {
       FragmentTransaction transaction = getSupportFragmentManager().beginTransaction();
       transaction.replace(
-          R.id.content_frame, new ProcessViewerFragment(), KEY_INTENT_PROCESS_VIEWER);
+          R.id.content_frame, createProcessViewerFragment(i), KEY_INTENT_PROCESS_VIEWER);
       //   transaction.addToBackStack(null);
       openProcesses = false;
       // title.setText(utils.getString(con, R.string.process_viewer));

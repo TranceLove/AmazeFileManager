@@ -52,6 +52,8 @@ class ZipWorkerTest {
         runBlocking {
             val directory = File(context.cacheDir, "zip-worker-success-${System.nanoTime()}").apply { mkdirs() }
             val source = File(directory, "source.txt").apply { writeText("worker archive content") }
+            val sourceModifiedAt = 1_600_000_000_000L
+            assertTrue(source.setLastModified(sourceModifiedAt))
             val output = File(directory, "output.zip")
             try {
                 val operationId =
@@ -65,13 +67,14 @@ class ZipWorkerTest {
                 assertTrue(result is ListenableWorker.Result.Success)
                 assertTrue(output.isFile)
                 ZipFile(output).use { archive ->
+                    val entry = archive.getEntry("source.txt")
                     assertEquals(
                         "worker archive content",
-                        archive
-                            .getInputStream(archive.getEntry("source.txt"))
+                        archive.getInputStream(entry)
                             .bufferedReader()
                             .use { it.readText() },
                     )
+                    assertEquals(sourceModifiedAt, entry.lastModifiedTime.toMillis())
                 }
                 assertEquals(OperationState.SUCCEEDED, repository.getOperation(operationId)?.state)
             } finally {

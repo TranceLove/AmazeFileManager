@@ -278,10 +278,6 @@
             android:label="Extracting"
             android:foregroundServiceType="dataSync" />
 
-        <service android:name=".asynchronous.services.ZipService"
-            android:label="Compressing"
-            android:foregroundServiceType="dataSync" />
-
         <service android:name=".asynchronous.services.CopyService"
             android:label="Copying"
             android:foregroundServiceType="dataSync" />
