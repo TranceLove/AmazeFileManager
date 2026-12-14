@@ -29,6 +29,7 @@ import com.amaze.filemanager.fileoperations.filesystem.OpenMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -80,6 +81,7 @@ class CopyOperationRunnerTest {
                         context,
                         RecordingProgressReporter(mutableListOf()),
                         cancellationChecker { false },
+                        enableFastMoveOptimization = false,
                         copyFile = { _, _, _, _ -> throw IOException("Target write failed.") },
                     ).run(copyRequest(source, target, move = true))
 
@@ -122,6 +124,7 @@ class CopyOperationRunnerTest {
                         reporter,
                         cancellationChecker { cancellationRequested.get() },
                         cancellationPollMillis = 1,
+                        enableFastMoveOptimization = false,
                     ).run(copyRequest(source, target, move = true))
                 } catch (exception: CancellationException) {
                     wasCancelled = true
@@ -129,6 +132,85 @@ class CopyOperationRunnerTest {
 
                 assertTrue(wasCancelled)
                 assertTrue(source.exists())
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun sameFilesystemMoveUsesRenameAndRemovesSource() =
+        runBlocking {
+            val directory = createTempDirectory()
+            try {
+                val source = File(directory, "source.txt").apply { writeText("move contents") }
+                val target = File(directory, "target").apply { mkdirs() }
+                var copied = false
+                val result =
+                    CopyOperationRunner(
+                        context,
+                        RecordingProgressReporter(mutableListOf()),
+                        cancellationChecker { false },
+                        copyFile = { _, _, _, _ -> copied = true },
+                    ).run(copyRequest(source, target, move = true))
+
+                assertEquals(emptyList<String>(), result.failedSourcePaths)
+                assertFalse(source.exists())
+                assertEquals("move contents", File(target, source.name).readText())
+                assertFalse(copied)
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun rejectsCopyIntoSourceDescendantWithoutCreatingTarget() =
+        runBlocking {
+            val directory = createTempDirectory()
+            try {
+                val source =
+                    File(directory, "source").apply {
+                        mkdirs()
+                        File(this, "nested.txt").writeText("contents")
+                    }
+                val descendant = File(source, "nested")
+                val result =
+                    CopyOperationRunner(
+                        context,
+                        RecordingProgressReporter(mutableListOf()),
+                        cancellationChecker { false },
+                    ).run(copyRequest(source, descendant, move = false))
+
+                assertEquals(listOf(source.absolutePath), result.failedSourcePaths)
+                assertTrue(source.isDirectory)
+                assertFalse(File(descendant, source.name).exists())
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun directoryMoveCopiesContentsBeforeRemovingSource() =
+        runBlocking {
+            val directory = createTempDirectory()
+            try {
+                val source =
+                    File(directory, "source").apply {
+                        mkdirs()
+                        File(this, "nested").mkdir()
+                        File(this, "nested/file.txt").writeText("nested contents")
+                    }
+                val target = File(directory, "target").apply { mkdirs() }
+
+                val result =
+                    CopyOperationRunner(
+                        context,
+                        RecordingProgressReporter(mutableListOf()),
+                        cancellationChecker { false },
+                    ).run(copyRequest(source, target, move = true))
+
+                assertEquals(emptyList<String>(), result.failedSourcePaths)
+                assertFalse(source.exists())
+                assertEquals("nested contents", File(target, "source/nested/file.txt").readText())
             } finally {
                 directory.deleteRecursively()
             }

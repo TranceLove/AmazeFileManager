@@ -24,6 +24,7 @@ import com.amaze.filemanager.fileoperations.filesystem.OpenMode
 
 enum class OperationType {
     COPY,
+    MOVE,
     ENCRYPT,
     DECRYPT,
     EXTRACT,
@@ -80,7 +81,8 @@ data class CopyRequest(
     val conflictSetting: ConflictSetting = ConflictSetting.ASK,
     val sources: List<OperationSource> = emptyList(),
 ) : OperationRequest {
-    override val type = OperationType.COPY
+    override val type
+        get() = if (move) OperationType.MOVE else OperationType.COPY
 
     override fun validate() {
         require(sourcePaths.isNotEmpty()) { "At least one source is required." }
@@ -123,7 +125,7 @@ data class DecryptRequest(
     val sourcePath: String,
     val targetPath: String,
     val openMode: OpenMode,
-    val credentialReference: String,
+    val credentialReference: String? = null,
     val source: OperationSource? = null,
 ) : OperationRequest {
     override val type = OperationType.DECRYPT
@@ -131,7 +133,9 @@ data class DecryptRequest(
     override fun validate() {
         require(sourcePath.isNotBlank()) { "A source path is required." }
         require(targetPath.isNotBlank()) { "A target path is required." }
-        require(credentialReference.isNotBlank()) { "A credential reference is required." }
+        require(credentialReference == null || credentialReference.isNotBlank()) {
+            "A credential reference must not be blank."
+        }
         source?.let {
             it.validate()
             require(it.path == sourcePath) { "Source metadata must match the source path." }

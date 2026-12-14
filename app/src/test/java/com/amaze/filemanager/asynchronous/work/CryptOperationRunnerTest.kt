@@ -27,6 +27,9 @@ import com.amaze.filemanager.database.models.operations.DecryptRequest
 import com.amaze.filemanager.database.models.operations.EncryptRequest
 import com.amaze.filemanager.database.models.operations.OperationSource
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode
+import com.amaze.filemanager.filesystem.HybridFileParcelable
+import com.amaze.filemanager.filesystem.files.CryptOperationCallbacks
+import com.amaze.filemanager.filesystem.files.CryptUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -38,6 +41,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.ArrayList
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [Build.VERSION_CODES.P])
@@ -92,7 +96,9 @@ class CryptOperationRunnerTest {
                 sourceFile.readText(),
                 File(restoredDirectory, sourceFile.name).readText(),
             )
-            assertEquals(1L, reporter.latestProgress?.itemsCompleted)
+            val finalProgress = requireNotNull(reporter.latestProgress)
+            assertEquals(1L, finalProgress.itemsCompleted)
+            assertTrue(finalProgress.bytesCompleted < requireNotNull(finalProgress.bytesTotal))
             directory.deleteRecursively()
             Unit
         }
@@ -138,6 +144,48 @@ class CryptOperationRunnerTest {
             directory.deleteRecursively()
             Unit
         }
+
+    @Test
+    fun cancellationDuringEncryptionRemovesPartialOutput() {
+        val directory = File(context.cacheDir, "crypto-midstream-cancel-test").apply { mkdirs() }
+        val sourceFile =
+            File(directory, "plain.txt")
+                .apply { writeBytes(ByteArray(1024 * 1024) { it.toByte() }) }
+        val encryptedFile = File(directory, "plain.txt.aes")
+        val credential = "secret".toCharArray()
+        var bytesProcessed = 0L
+        val callbacks =
+            object : CryptOperationCallbacks {
+                override fun isCancellationRequested(): Boolean = bytesProcessed > 0
+
+                override fun onFileStarted(name: String) = Unit
+
+                override fun onBytesProcessed(bytes: Long) {
+                    bytesProcessed += bytes
+                }
+            }
+
+        val error =
+            runCatching {
+                CryptUtil(
+                    context,
+                    HybridFileParcelable(sourceFile.absolutePath).apply {
+                        setSize(sourceFile.length())
+                    },
+                    ArrayList(),
+                    encryptedFile.absolutePath,
+                    true,
+                    credential,
+                    callbacks,
+                )
+            }.exceptionOrNull()
+
+        assertTrue(error is CancellationException)
+        assertTrue(bytesProcessed > 0)
+        assertFalse(encryptedFile.exists())
+        assertArrayEquals(CharArray("secret".length), credential)
+        directory.deleteRecursively()
+    }
 
     @Test
     fun incorrectPasswordIsReportedAndCredentialIsCleared() =

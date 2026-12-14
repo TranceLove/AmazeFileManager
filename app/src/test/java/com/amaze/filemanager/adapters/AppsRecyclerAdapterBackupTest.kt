@@ -20,7 +20,6 @@
 
 package com.amaze.filemanager.adapters
 
-import android.content.Intent
 import android.os.Environment
 import android.os.Looper
 import android.view.ViewGroup
@@ -33,12 +32,17 @@ import com.amaze.filemanager.adapters.data.AppDataParcelable
 import com.amaze.filemanager.adapters.glide.AppsAdapterPreloadModel
 import com.amaze.filemanager.adapters.holders.AppHolder
 import com.amaze.filemanager.application.AppConfig
-import com.amaze.filemanager.asynchronous.services.CopyService
-import com.amaze.filemanager.fileoperations.filesystem.OpenMode
-import com.amaze.filemanager.filesystem.HybridFileParcelable
+import com.amaze.filemanager.asynchronous.work.WorkManagerTestRule
+import com.amaze.filemanager.database.OperationRepository
+import com.amaze.filemanager.database.models.operations.CopyRequest
+import com.amaze.filemanager.database.models.operations.OperationState
+import com.amaze.filemanager.database.models.operations.OperationType
 import com.amaze.filemanager.ui.activities.AbstractMainActivityTestBase
 import com.amaze.filemanager.ui.activities.MainActivity
 import com.amaze.filemanager.ui.fragments.AdjustListViewForTv
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,7 +51,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mock
-import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.util.concurrent.InlineExecutorService
 import org.robolectric.shadows.ShadowPausedAsyncTask
@@ -55,13 +58,16 @@ import org.robolectric.shadows.ShadowPopupMenu
 import java.io.File
 
 /**
- * Test the app manager's Backup action through the real file-copy service.
+ * Test the app manager's Backup action through the persistent copy worker.
  */
 @Suppress("StringLiteralDuplication")
 class AppsRecyclerAdapterBackupTest : AbstractMainActivityTestBase() {
     /** Own the synthetic APK inputs without touching installed packages. */
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @get:Rule
+    val workManagerTestRule = WorkManagerTestRule()
 
     private val sourceDirectory by lazy { tempFolder.newFolder("apks") }
     private val baseBytes = byteArrayOf(1, 4, 9, 16, 25)
@@ -123,7 +129,7 @@ class AppsRecyclerAdapterBackupTest : AbstractMainActivityTestBase() {
     ): File = File(sourceDirectory, name).apply { writeBytes(bytes) }
 
     /**
-     * Exercise the actual menu Intent and CopyService, including completion and source preservation.
+     * Exercise the actual menu action, including completion and source preservation.
      */
     private fun backupAndVerify(
         splitFiles: List<File>?,
@@ -141,7 +147,6 @@ class AppsRecyclerAdapterBackupTest : AbstractMainActivityTestBase() {
         try {
             shadowOf(Looper.getMainLooper()).idle()
             scenario.moveToState(Lifecycle.State.STARTED)
-            lateinit var backupIntent: Intent
             scenario.onActivity { activity ->
                 val data =
                     AppDataParcelable(
@@ -156,88 +161,75 @@ class AppsRecyclerAdapterBackupTest : AbstractMainActivityTestBase() {
                         false,
                         null,
                     )
-                backupIntent = clickBackup(activity, data)
+                clickBackup(activity, data)
             }
 
-            assertBackupIntent(backupIntent, backupDirectory, sources, expectedOutputs, application)
-            runCopyAndVerify(backupIntent, backupDirectory, expectedOutputs, sourceContents, application)
+            runCopyAndVerify(
+                backupDirectory,
+                sources,
+                expectedOutputs,
+                sourceContents,
+                application,
+            )
         } finally {
             scenario.close()
             backupDirectory.deleteRecursively()
         }
     }
 
-    /**
-     * Verify Backup supplies the real service with its target, mode, source paths and output names.
-     */
-    private fun assertBackupIntent(
-        backupIntent: Intent,
+    private fun runCopyAndVerify(
         backupDirectory: File,
         sources: List<File>,
-        expectedOutputs: Map<String, ByteArray>,
-        application: AppConfig,
-    ) {
-        assertEquals(CopyService::class.java.name, backupIntent.component?.className)
-        assertEquals(
-            backupDirectory.path,
-            backupIntent.getStringExtra(CopyService.TAG_COPY_TARGET),
-        )
-        assertEquals(
-            OpenMode.UNKNOWN.ordinal,
-            backupIntent.getIntExtra(CopyService.TAG_COPY_OPEN_MODE, -1),
-        )
-        assertFalse(backupIntent.getBooleanExtra(CopyService.TAG_COPY_MOVE, false))
-        val requestedSources =
-            requireNotNull(
-                backupIntent.getParcelableArrayListExtra<HybridFileParcelable>(
-                    CopyService.TAG_COPY_SOURCES,
-                ),
-            )
-        assertEquals(sources.map { it.absolutePath }, requestedSources.map { it.path })
-        assertEquals(
-            expectedOutputs.keys.toList(),
-            requestedSources.map { it.getName(application) },
-        )
-    }
-
-    /**
-     * Run the unchanged Backup Intent and verify completion, copied contents and retained sources.
-     */
-    private fun runCopyAndVerify(
-        backupIntent: Intent,
-        backupDirectory: File,
         expectedOutputs: Map<String, ByteArray>,
         sourceContents: Map<File, ByteArray>,
         application: AppConfig,
     ) {
-        val broadcastsBeforeCopy = shadowOf(application).broadcastIntents.size
-        val service = Robolectric.buildService(CopyService::class.java, backupIntent).create()
+        val repository = OperationRepository(application.operationDatabase)
+        val sourcePaths = sources.map { it.absolutePath }
+        val operation =
+            runBlocking {
+                withTimeout(WORK_TIMEOUT_MILLIS) {
+                    while (true) {
+                        val current =
+                            repository
+                                .observeProcessOperations(System.currentTimeMillis() - WORK_TIMEOUT_MILLIS)
+                                .blockingFirst()
+                                .firstOrNull {
+                                    if (
+                                        it.type != OperationType.COPY ||
+                                        it.displayName != expectedOutputs.keys.first()
+                                    ) {
+                                        return@firstOrNull false
+                                    }
+                                    val request =
+                                        repository.loadRequest(it.operationId) as? CopyRequest
+                                    request?.let {
+                                        it.targetPath == backupDirectory.path &&
+                                            it.sourcePaths == sourcePaths
+                                    } == true
+                                }
+                        if (current?.state?.isTerminal == true) return@withTimeout current
+                        delay(WORK_POLL_MILLIS)
+                    }
+                    error("Unreachable")
+                }
+            }
+        val request =
+            runBlocking {
+                repository.loadRequest(operation.operationId) as CopyRequest
+            }
 
-        try {
-            service.startCommand(0, 1)
-            shadowOf(Looper.getMainLooper()).idle()
-            val broadcasts = shadowOf(application).broadcastIntents.drop(broadcastsBeforeCopy)
-            assertTrue(
-                "CopyService must publish completion for the backup directory",
-                broadcasts.any {
-                    it.action == MainActivity.KEY_INTENT_LOAD_LIST &&
-                        it.getStringExtra(MainActivity.KEY_INTENT_LOAD_LIST_FILE) == backupDirectory.path
-                },
-            )
-            assertFalse(
-                "Backup must not report a failed file operation",
-                broadcasts.any { it.hasExtra(MainActivity.TAG_INTENT_FILTER_FAILED_OPS) },
-            )
-            assertEquals(expectedOutputs.keys, backupDirectory.listFiles()?.map { it.name }?.toSet())
-            expectedOutputs.forEach { (name, bytes) ->
-                assertArrayEquals(name, bytes, File(backupDirectory, name).readBytes())
-            }
-            sourceContents.forEach { (file, bytes) ->
-                assertTrue("Backup must retain source ${file.name}", file.isFile)
-                assertArrayEquals(file.name, bytes, file.readBytes())
-            }
-        } finally {
-            service.destroy()
+        assertEquals(OperationState.SUCCEEDED, operation.state)
+        assertEquals(backupDirectory.path, request.targetPath)
+        assertEquals(sourcePaths, request.sourcePaths)
+        assertEquals(expectedOutputs.keys.toList(), request.sources.map { it.name })
+        assertEquals(expectedOutputs.keys, backupDirectory.listFiles()?.map { it.name }?.toSet())
+        expectedOutputs.forEach { (name, bytes) ->
+            assertArrayEquals(name, bytes, File(backupDirectory, name).readBytes())
+        }
+        sourceContents.forEach { (file, bytes) ->
+            assertTrue("Backup must retain source ${file.name}", file.isFile)
+            assertArrayEquals(file.name, bytes, file.readBytes())
         }
     }
 
@@ -247,7 +239,7 @@ class AppsRecyclerAdapterBackupTest : AbstractMainActivityTestBase() {
     private fun clickBackup(
         activity: MainActivity,
         data: AppDataParcelable,
-    ): Intent {
+    ) {
         val fragment = Fragment()
         activity.supportFragmentManager.beginTransaction().add(fragment, "backup-test").commitNow()
         val callback =
@@ -274,13 +266,13 @@ class AppsRecyclerAdapterBackupTest : AbstractMainActivityTestBase() {
         val holder = adapter.onCreateViewHolder(parent, AppsRecyclerAdapter.TYPE_ITEM) as AppHolder
         parent.addView(holder.itemView)
         adapter.onBindViewHolder(holder, position)
-        val shadowApplication = shadowOf(activity.application)
-        while (shadowApplication.nextStartedService != null) {
-            // Discard services started during activity setup before exercising this action.
-        }
         assertTrue(holder.about.performClick())
         val popup = requireNotNull(ShadowPopupMenu.getLatestPopupMenu())
         assertTrue(popup.menu.performIdentifierAction(R.id.backup, 0))
-        return requireNotNull(shadowApplication.nextStartedService)
+    }
+
+    companion object {
+        private const val WORK_TIMEOUT_MILLIS = 10_000L
+        private const val WORK_POLL_MILLIS = 25L
     }
 }

@@ -32,12 +32,15 @@ import com.amaze.filemanager.filesystem.FilenameHelper
 import com.amaze.filemanager.filesystem.HybridFile
 import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.filesystem.Operations
+import com.amaze.filemanager.filesystem.cloud.CloudUtil
 import com.amaze.filemanager.filesystem.files.FileUtils
 import com.amaze.filemanager.filesystem.files.GenericCopyUtil
 import com.amaze.filemanager.filesystem.files.MediaConnectionUtils
 import com.amaze.filemanager.filesystem.root.CopyFilesCommand
 import com.amaze.filemanager.filesystem.root.MoveFileCommand
+import com.amaze.filemanager.utils.DataUtils
 import com.amaze.filemanager.utils.ProgressHandler
+import com.cloudrail.si.interfaces.CloudStorage
 import jcifs.smb.SmbException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +53,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -60,6 +64,7 @@ class CopyOperationRunner(
     private val cancellationPollMillis: Long = CANCELLATION_POLL_MILLIS,
     private val onLowMemory: () -> Unit = {},
     private val deleteMoveSources: Boolean = true,
+    private val enableFastMoveOptimization: Boolean = true,
     private val copyFile: (
         (
             HybridFileParcelable,
@@ -113,7 +118,7 @@ class CopyOperationRunner(
                 }
             val failedPaths = CopyOnWriteArrayList<String>()
             val copiedSources = ArrayList<HybridFileParcelable>()
-            val movedByRoot = HashSet<String>()
+            val movedWithoutCopy = HashSet<String>()
             var bytesCompleted = 0L
             var itemsCompleted = 0L
             var currentItem: String? = sourceFiles.firstOrNull()?.getName(applicationContext)
@@ -164,9 +169,15 @@ class CopyOperationRunner(
                     withContext(Dispatchers.IO) {
                         if (request.move) {
                             MoveFileCommand.moveFile(source.path, target.path)
-                            movedByRoot.add(source.path)
+                            check(target.exists(applicationContext) && !source.exists(applicationContext)) {
+                                "Unable to verify root move target."
+                            }
+                            movedWithoutCopy.add(source.path)
                         } else {
                             CopyFilesCommand.copyFiles(source.path, target.path)
+                            check(target.exists(applicationContext)) {
+                                "Unable to verify root copy target."
+                            }
                         }
                         MediaConnectionUtils.scanFiles(applicationContext, arrayOf(target))
                     }
@@ -195,21 +206,37 @@ class CopyOperationRunner(
                             )
                         copyEntry(child, childTarget)
                     }
+                    check(withContext(Dispatchers.IO) { target.exists(applicationContext) }) {
+                        "Unable to verify copied directory."
+                    }
                 } else {
-                    withContext(Dispatchers.IO) {
-                        val fileCopy = copyFile
-                        if (fileCopy == null) {
-                            GenericCopyUtil(applicationContext, progressHandler)
-                                .copy(
-                                    source,
-                                    target,
-                                    OnLowMemory { onLowMemory() },
-                                    updatePosition,
-                                )
-                        } else {
-                            fileCopy(source, target, progressHandler, updatePosition)
+                    val moved =
+                        request.move &&
+                            enableFastMoveOptimization &&
+                            tryMoveWithoutCopy(source, target)
+                    if (moved) {
+                        movedWithoutCopy.add(source.path)
+                        bytesCompleted += source.getSize()
+                        publishProgress()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            val fileCopy = copyFile
+                            if (fileCopy == null) {
+                                GenericCopyUtil(applicationContext, progressHandler)
+                                    .copy(
+                                        source,
+                                        target,
+                                        OnLowMemory { onLowMemory() },
+                                        updatePosition,
+                                    )
+                            } else {
+                                fileCopy(source, target, progressHandler, updatePosition)
+                            }
+                            target.setLastModified(source.lastModified())
+                            check(target.exists(applicationContext)) {
+                                "Unable to verify copied file."
+                            }
                         }
-                        target.setLastModified(source.lastModified())
                     }
                 }
             }
@@ -254,7 +281,8 @@ class CopyOperationRunner(
 
                 checkCancellation()
                 if (deleteMoveSources && request.move && failedPaths.isEmpty()) {
-                    for (source in copiedSources.filterNot { it.path in movedByRoot }) {
+                    for (source in copiedSources.filterNot { it.path in movedWithoutCopy }) {
+                        checkCancellation()
                         val deleted =
                             withContext(Dispatchers.IO) {
                                 source.delete(applicationContext, request.rootExplorer)
@@ -276,6 +304,42 @@ class CopyOperationRunner(
                 progressHandler.cancelled = true
             }
         }
+
+    private suspend fun tryMoveWithoutCopy(
+        source: HybridFileParcelable,
+        target: HybridFile,
+    ): Boolean {
+        cancellationChecker.throwIfCancellationRequested()
+        return withContext(Dispatchers.IO) {
+            if (source.mode == OpenMode.FILE && target.mode == OpenMode.FILE) {
+                val sourceFile = File(source.path)
+                val targetFile = File(target.path)
+                if (targetFile.exists()) return@withContext false
+                val renamed = sourceFile.renameTo(targetFile)
+                return@withContext renamed && !sourceFile.exists() && targetFile.exists()
+            }
+
+            if (source.mode != target.mode) return@withContext false
+            val storage: CloudStorage =
+                when (source.mode) {
+                    OpenMode.DROPBOX,
+                    OpenMode.BOX,
+                    OpenMode.GDRIVE,
+                    OpenMode.ONEDRIVE,
+                    -> DataUtils.getInstance().getAccount(source.mode)
+                    else -> return@withContext false
+                }
+            try {
+                storage.move(
+                    CloudUtil.stripPath(source.mode, source.path),
+                    CloudUtil.stripPath(target.mode, target.path),
+                )
+                !source.exists(applicationContext) && target.exists(applicationContext)
+            } catch (exception: RuntimeException) {
+                false
+            }
+        }
+    }
 
     private suspend fun resolveConflict(
         target: HybridFile,

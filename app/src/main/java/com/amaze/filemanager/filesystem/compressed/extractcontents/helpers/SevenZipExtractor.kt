@@ -23,7 +23,6 @@ package com.amaze.filemanager.filesystem.compressed.extractcontents.helpers
 import android.content.Context
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
-import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition
 import com.amaze.filemanager.filesystem.FileUtil
 import com.amaze.filemanager.filesystem.MakeDirectoryOperation
@@ -57,10 +56,11 @@ class SevenZipExtractor(
         var totalBytes: Long = 0
         val sevenzFile =
             runCatching {
-                if (ArchivePasswordCache.getInstance().containsKey(filePath)) {
+                val password = extractionPassword
+                if (password != null) {
                     SevenZFile(
                         File(filePath),
-                        ArchivePasswordCache.getInstance()[filePath]!!.toCharArray(),
+                        password,
                     )
                 } else {
                     SevenZFile(File(filePath))

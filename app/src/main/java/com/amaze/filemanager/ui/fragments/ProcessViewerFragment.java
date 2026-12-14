@@ -33,9 +33,6 @@ import org.slf4j.LoggerFactory;
 import com.amaze.filemanager.R;
 import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.asynchronous.services.AbstractProgressiveService;
-import com.amaze.filemanager.asynchronous.services.CopyService;
-import com.amaze.filemanager.asynchronous.services.DecryptService;
-import com.amaze.filemanager.asynchronous.services.EncryptService;
 import com.amaze.filemanager.asynchronous.services.ExtractService;
 import com.amaze.filemanager.asynchronous.work.OperationCancellationReceiver;
 import com.amaze.filemanager.asynchronous.work.OperationNotificationController;
@@ -91,10 +88,7 @@ public class ProcessViewerFragment extends Fragment {
   /**
    * Helps defining the result type for {@link #processResults(DatapointParcelable, int)} to process
    */
-  private static final int SERVICE_COPY = 0,
-      SERVICE_EXTRACT = 1,
-      SERVICE_ENCRYPT = 2,
-      SERVICE_DECRYPT = 3;
+  private static final int SERVICE_EXTRACT = 0;
 
   private boolean isInitialized = false;
   private MainActivity mainActivity;
@@ -113,10 +107,7 @@ public class ProcessViewerFragment extends Fragment {
   /** Time in seconds just for showing to the user. No guarantees. */
   private long looseTimeInSeconds = 0L;
 
-  private ServiceConnection mCopyConnection,
-      mExtractConnection,
-      mEncryptConnection,
-      mDecryptConnection;
+  private ServiceConnection mExtractConnection;
 
   @Override
   public View onCreateView(
@@ -156,10 +147,7 @@ public class ProcessViewerFragment extends Fragment {
   public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
     super.onViewCreated(view, savedInstanceState);
 
-    mCopyConnection = new CustomServiceConnection(this, binding.progressChart, SERVICE_COPY);
     mExtractConnection = new CustomServiceConnection(this, binding.progressChart, SERVICE_EXTRACT);
-    mEncryptConnection = new CustomServiceConnection(this, binding.progressChart, SERVICE_ENCRYPT);
-    mDecryptConnection = new CustomServiceConnection(this, binding.progressChart, SERVICE_DECRYPT);
 
     mainActivity.getAppbar().setTitle(R.string.process_viewer);
     mainActivity.hideFab();
@@ -178,29 +166,17 @@ public class ProcessViewerFragment extends Fragment {
   public void onResume() {
     super.onResume();
 
-    observeZipOperations();
-
-    Intent intent = new Intent(getActivity(), CopyService.class);
-    getActivity().bindService(intent, mCopyConnection, 0);
+    observeWorkManagerOperations();
 
     Intent intent1 = new Intent(getActivity(), ExtractService.class);
     getActivity().bindService(intent1, mExtractConnection, 0);
-
-    Intent intent3 = new Intent(getActivity(), EncryptService.class);
-    getActivity().bindService(intent3, mEncryptConnection, 0);
-
-    Intent intent4 = new Intent(getActivity(), DecryptService.class);
-    getActivity().bindService(intent4, mDecryptConnection, 0);
   }
 
   @Override
   public void onPause() {
     super.onPause();
     disposeOperationSubscriptions();
-    getActivity().unbindService(mCopyConnection);
     getActivity().unbindService(mExtractConnection);
-    getActivity().unbindService(mEncryptConnection);
-    getActivity().unbindService(mDecryptConnection);
   }
 
   @Override
@@ -217,7 +193,6 @@ public class ProcessViewerFragment extends Fragment {
       String name = dataPackage.getName();
       long total = dataPackage.getTotalSize();
       long doneBytes = dataPackage.getByteProgress();
-      boolean move = dataPackage.getMove();
 
       if (!isInitialized) {
 
@@ -225,7 +200,7 @@ public class ProcessViewerFragment extends Fragment {
         chartInit(total);
 
         // setting progress image
-        setupDrawables(serviceType, move);
+        setupDrawables(serviceType);
         isInitialized = true;
       }
 
@@ -292,7 +267,7 @@ public class ProcessViewerFragment extends Fragment {
     }
   }
 
-  private void observeZipOperations() {
+  private void observeWorkManagerOperations() {
     OperationRepository repository =
         new OperationRepository(
             ((AppConfig) requireActivity().getApplication()).getOperationDatabase(),
@@ -304,14 +279,15 @@ public class ProcessViewerFragment extends Fragment {
             .subscribeOn(Schedulers.io())
             .observeOn(AndroidSchedulers.mainThread())
             .subscribe(
-                operations -> showZipOperation(repository, operations),
-                error -> LOG.error("Unable to observe ZIP operations", error));
+                operations -> showPersistedOperation(repository, operations),
+                error -> LOG.error("Unable to observe persisted operations", error));
   }
 
-  private void showZipOperation(OperationRepository repository, List<OperationEntity> operations) {
+  private void showPersistedOperation(
+      OperationRepository repository, List<OperationEntity> operations) {
     if (binding == null) return;
 
-    OperationEntity operation = findZipOperation(operations);
+    OperationEntity operation = findPersistedOperation(operations);
     if (operation == null) {
       if (displayedOperationId != null
           && operations.stream()
@@ -343,20 +319,20 @@ public class ProcessViewerFragment extends Fragment {
               .subscribe(
                   samples -> {
                     displayedSamples = samples;
-                    renderDisplayedZipOperation();
+                    renderPersistedOperation();
                   },
-                  error -> LOG.error("Unable to observe progress for ZIP operation", error));
+                  error -> LOG.error("Unable to observe progress for operation", error));
     }
 
-    renderDisplayedZipOperation();
+    renderPersistedOperation();
   }
 
   @Nullable
-  private OperationEntity findZipOperation(List<OperationEntity> operations) {
+  private OperationEntity findPersistedOperation(List<OperationEntity> operations) {
     if (requestedOperationId != null) {
       return operations.stream()
           .filter(operation -> requestedOperationId.equals(operation.getOperationId()))
-          .filter(operation -> operation.getType() == OperationType.ZIP)
+          .filter(operation -> isWorkManagerOperation(operation.getType()))
           .findFirst()
           .orElse(null);
     }
@@ -371,13 +347,21 @@ public class ProcessViewerFragment extends Fragment {
     }
 
     return operations.stream()
-        .filter(operation -> operation.getType() == OperationType.ZIP)
+        .filter(operation -> isWorkManagerOperation(operation.getType()))
         .filter(operation -> !operation.getState().isTerminal())
         .findFirst()
         .orElse(null);
   }
 
-  private void renderDisplayedZipOperation() {
+  private boolean isWorkManagerOperation(OperationType type) {
+    return type == OperationType.ZIP
+        || type == OperationType.COPY
+        || type == OperationType.MOVE
+        || type == OperationType.ENCRYPT
+        || type == OperationType.DECRYPT;
+  }
+
+  private void renderPersistedOperation() {
     OperationEntity operation = displayedOperation;
     if (binding == null || operation == null || mainActivity == null) return;
 
@@ -385,7 +369,7 @@ public class ProcessViewerFragment extends Fragment {
     long totalBytes = totalBytesValue == null ? 0 : totalBytesValue;
     if (!isInitialized) {
       chartInit(Math.max(totalBytes, 1));
-      setupZipDrawable();
+      setupOperationDrawable();
       isInitialized = true;
     }
     if (totalBytes > 0) {
@@ -481,7 +465,8 @@ public class ProcessViewerFragment extends Fragment {
 
     OperationState state = operation.getState();
     if (state == OperationState.SUCCEEDED) {
-      binding.textViewProgressType.setText(R.string.compression_complete);
+      binding.textViewProgressType.setText(
+          operation.getType() == OperationType.ZIP ? R.string.compression_complete : R.string.done);
     } else if (state == OperationState.FAILED) {
       binding.textViewProgressType.setText(R.string.operation_unsuccesful);
       binding.textViewProgressFile.setText(operation.getFailureSummary());
@@ -491,7 +476,7 @@ public class ProcessViewerFragment extends Fragment {
     } else if (operation.getCancellationRequested()) {
       binding.textViewProgressType.setText(R.string.stopping);
     } else {
-      binding.textViewProgressType.setText(R.string.compressing);
+      binding.textViewProgressType.setText(operationTitle(operation.getType()));
     }
 
     boolean canCancel = !state.isTerminal() && !operation.getCancellationRequested();
@@ -510,15 +495,42 @@ public class ProcessViewerFragment extends Fragment {
     return Math.max(0, completedBytes) * 1000f / elapsedMillis;
   }
 
-  private void setupZipDrawable() {
+  private void setupOperationDrawable() {
+    boolean isZip = displayedOperation.getType() == OperationType.ZIP;
+    boolean isEncrypt = displayedOperation.getType() == OperationType.ENCRYPT;
+    boolean isDecrypt = displayedOperation.getType() == OperationType.DECRYPT;
     if (mainActivity.getAppTheme().equals(AppTheme.DARK)
         || mainActivity.getAppTheme().equals(AppTheme.BLACK)) {
       binding.progressImage.setImageDrawable(
-          ContextCompat.getDrawable(requireContext(), R.drawable.ic_zip_box_white));
+          ContextCompat.getDrawable(
+              requireContext(),
+              isZip
+                  ? R.drawable.ic_zip_box_white
+                  : isEncrypt
+                      ? R.drawable.ic_folder_lock_white_36dp
+                      : isDecrypt
+                          ? R.drawable.ic_folder_lock_open_white_36dp
+                          : R.drawable.ic_content_copy_white_36dp));
     } else {
       binding.progressImage.setImageDrawable(
-          ContextCompat.getDrawable(requireContext(), R.drawable.ic_zip_box_grey));
+          ContextCompat.getDrawable(
+              requireContext(),
+              isZip
+                  ? R.drawable.ic_zip_box_grey
+                  : isEncrypt
+                      ? R.drawable.ic_folder_lock_grey600_36dp
+                      : isDecrypt
+                          ? R.drawable.ic_folder_lock_open_grey600_36dp
+                          : R.drawable.ic_content_copy_grey600_36dp));
     }
+  }
+
+  private int operationTitle(OperationType type) {
+    if (type == OperationType.MOVE) return R.string.moving;
+    if (type == OperationType.COPY) return R.string.copying;
+    if (type == OperationType.ENCRYPT) return R.string.crypt_encrypting;
+    if (type == OperationType.DECRYPT) return R.string.crypt_decrypting;
+    return R.string.compressing;
   }
 
   private void cancelOperation(String operationId) {
@@ -558,26 +570,8 @@ public class ProcessViewerFragment extends Fragment {
   }
 
   /** Setup drawables and click listeners based on the SERVICE_* constants */
-  private void setupDrawables(int serviceType, boolean isMove) {
+  private void setupDrawables(int serviceType) {
     switch (serviceType) {
-      case SERVICE_COPY:
-        if (mainActivity.getAppTheme().equals(AppTheme.DARK)
-            || mainActivity.getAppTheme().equals(AppTheme.BLACK)) {
-
-          Drawable copyIcon =
-              ContextCompat.getDrawable(requireContext(), R.drawable.ic_content_copy_white_36dp);
-          binding.progressImage.setImageDrawable(copyIcon);
-        } else {
-          Drawable greyCopyIcon =
-              ContextCompat.getDrawable(requireContext(), R.drawable.ic_content_copy_grey600_36dp);
-          binding.progressImage.setImageDrawable(greyCopyIcon);
-        }
-        binding.textViewProgressType.setText(
-            isMove
-                ? getResources().getString(R.string.moving)
-                : getResources().getString(R.string.copying));
-        cancelBroadcast(new Intent(CopyService.TAG_BROADCAST_COPY_CANCEL));
-        break;
       case SERVICE_EXTRACT:
         if (mainActivity.getAppTheme().equals(AppTheme.DARK)
             || mainActivity.getAppTheme().equals(AppTheme.BLACK)) {
@@ -592,38 +586,6 @@ public class ProcessViewerFragment extends Fragment {
         }
         binding.textViewProgressType.setText(getResources().getString(R.string.extracting));
         cancelBroadcast(new Intent(ExtractService.TAG_BROADCAST_EXTRACT_CANCEL));
-        break;
-      case SERVICE_ENCRYPT:
-        if (mainActivity.getAppTheme().equals(AppTheme.DARK)
-            || mainActivity.getAppTheme().equals(AppTheme.BLACK)) {
-
-          Drawable folderIcon =
-              ContextCompat.getDrawable(requireContext(), R.drawable.ic_folder_lock_white_36dp);
-          binding.progressImage.setImageDrawable(folderIcon);
-        } else {
-          Drawable greyFolderIcon =
-              ContextCompat.getDrawable(requireContext(), R.drawable.ic_folder_lock_grey600_36dp);
-          binding.progressImage.setImageDrawable(greyFolderIcon);
-        }
-        binding.textViewProgressType.setText(getResources().getString(R.string.crypt_encrypting));
-        cancelBroadcast(new Intent(EncryptService.TAG_BROADCAST_CRYPT_CANCEL));
-        break;
-      case SERVICE_DECRYPT:
-        if (mainActivity.getAppTheme().equals(AppTheme.DARK)
-            || mainActivity.getAppTheme().equals(AppTheme.BLACK)) {
-
-          Drawable folderUnlockedIcon =
-              ContextCompat.getDrawable(
-                  requireContext(), R.drawable.ic_folder_lock_open_white_36dp);
-          binding.progressImage.setImageDrawable(folderUnlockedIcon);
-        } else {
-          Drawable greyFolderUnlockedIcon =
-              ContextCompat.getDrawable(
-                  requireContext(), R.drawable.ic_folder_lock_open_grey600_36dp);
-          binding.progressImage.setImageDrawable(greyFolderUnlockedIcon);
-        }
-        binding.textViewProgressType.setText(getResources().getString(R.string.crypt_decrypting));
-        cancelBroadcast(new Intent(EncryptService.TAG_BROADCAST_CRYPT_CANCEL));
         break;
     }
   }

@@ -230,7 +230,9 @@ class OperationRepository(
         try {
             val request =
                 when (type) {
-                    OperationType.COPY -> gson.fromJson(payloadJson, CopyRequest::class.java)
+                    OperationType.COPY,
+                    OperationType.MOVE,
+                    -> gson.fromJson(payloadJson, CopyRequest::class.java)
                     OperationType.ENCRYPT -> gson.fromJson(payloadJson, EncryptRequest::class.java)
                     OperationType.DECRYPT -> gson.fromJson(payloadJson, DecryptRequest::class.java)
                     OperationType.EXTRACT -> gson.fromJson(payloadJson, ExtractRequest::class.java)

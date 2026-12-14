@@ -33,13 +33,14 @@ import com.afollestad.materialdialogs.MaterialDialog
 import com.afollestad.materialdialogs.internal.MDButton
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
-import com.amaze.filemanager.asynchronous.services.EncryptService
-import com.amaze.filemanager.asynchronous.services.EncryptService.TAG_SOURCE
 import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.filesystem.RandomPathGenerator
 import com.amaze.filemanager.filesystem.files.CryptUtil.AESCRYPT_EXTENSION
 import com.amaze.filemanager.filesystem.files.CryptUtil.CRYPT_EXTENSION
 import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils
+import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils.TAG_AESCRYPT
+import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils.TAG_ENCRYPT_TARGET
+import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils.TAG_SOURCE
 import com.amaze.filemanager.test.getString
 import com.amaze.filemanager.ui.activities.MainActivity
 import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants
@@ -124,10 +125,10 @@ class EncryptWithPresetPasswordSaveAsDialogTest : AbstractEncryptDialogTests() {
                     ) {
                         assertEquals(ENCRYPT_PASSWORD_FINGERPRINT, password)
                         assertEquals(file.absolutePath, intent.getStringExtra(TAG_SOURCE))
-                        assertFalse(intent.getBooleanExtra(EncryptService.TAG_AESCRYPT, true))
+                        assertFalse(intent.getBooleanExtra(TAG_AESCRYPT, true))
                         assertEquals(
                             "${file.name}$CRYPT_EXTENSION",
-                            intent.getStringExtra(EncryptService.TAG_ENCRYPT_TARGET),
+                            intent.getStringExtra(TAG_ENCRYPT_TARGET),
                         )
                     }
                 },
@@ -219,10 +220,10 @@ class EncryptWithPresetPasswordSaveAsDialogTest : AbstractEncryptDialogTests() {
                     ) {
                         assertEquals(ENCRYPT_PASSWORD_MASTER, password)
                         assertEquals(file.absolutePath, intent.getStringExtra(TAG_SOURCE))
-                        assertTrue(intent.getBooleanExtra(EncryptService.TAG_AESCRYPT, false))
+                        assertTrue(intent.getBooleanExtra(TAG_AESCRYPT, false))
                         assertEquals(
                             "${file.name}$AESCRYPT_EXTENSION",
-                            intent.getStringExtra(EncryptService.TAG_ENCRYPT_TARGET),
+                            intent.getStringExtra(TAG_ENCRYPT_TARGET),
                         )
                     }
                 },

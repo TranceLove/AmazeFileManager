@@ -45,7 +45,6 @@ import com.amaze.filemanager.utils.ProgressHandler;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
-import android.text.format.Formatter;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
@@ -125,24 +124,6 @@ public class ServiceWatcherUtil {
       if (position == progressHandler.getWrittenSize()
           && (state != STATE_HALTED && ++haltCounter > 5)) {
         // new position is same as the last second position, and halt counter is past threshold
-
-        String writtenSize =
-            Formatter.formatShortFileSize(
-                serviceStatusCallbacks.getApplicationContext(), progressHandler.getWrittenSize());
-        String totalSize =
-            Formatter.formatShortFileSize(
-                serviceStatusCallbacks.getApplicationContext(), progressHandler.getTotalSize());
-
-        if (serviceStatusCallbacks.isDecryptService() && writtenSize.equals(totalSize)) {
-          // workaround for decryption when we have a length retrieved by
-          // CipherInputStream less than the original stream, and hence the total size
-          // we passed at the beginning is never reached
-          // we try to get a less precise size and make our decision based on that
-          progressHandler.addWrittenLength(progressHandler.getTotalSize());
-          if (!pendingIntents.isEmpty()) pendingIntents.remove();
-          cancel(false);
-          return;
-        }
 
         haltCounter = 0;
         state = STATE_HALTED;
@@ -279,8 +260,5 @@ public class ServiceWatcherUtil {
     void progressResumed();
 
     Context getApplicationContext();
-
-    /** This is for a hack, read about it where it's used */
-    boolean isDecryptService();
   }
 }

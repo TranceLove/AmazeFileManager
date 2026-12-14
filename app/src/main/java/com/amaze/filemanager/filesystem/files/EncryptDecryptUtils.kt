@@ -31,13 +31,15 @@ import androidx.preference.PreferenceManager
 import com.afollestad.materialdialogs.DialogAction
 import com.afollestad.materialdialogs.MaterialDialog
 import com.amaze.filemanager.R
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
-import com.amaze.filemanager.asynchronous.services.DecryptService
-import com.amaze.filemanager.asynchronous.services.EncryptService
+import com.amaze.filemanager.asynchronous.work.CryptoEnqueueCallback
+import com.amaze.filemanager.asynchronous.work.CryptoOperationScheduler
 import com.amaze.filemanager.database.CryptHandler
-import com.amaze.filemanager.database.CryptHandler.addEntry
 import com.amaze.filemanager.database.models.explorer.EncryptedEntry
+import com.amaze.filemanager.database.models.operations.DecryptRequest
+import com.amaze.filemanager.database.models.operations.EncryptRequest
+import com.amaze.filemanager.database.models.operations.OperationSource
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode
+import com.amaze.filemanager.filesystem.HybridFile
 import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.ui.activities.MainActivity
 import com.amaze.filemanager.ui.dialogs.DecryptFingerprintDialog.show
@@ -58,38 +60,50 @@ import java.security.GeneralSecurityException
  */
 object EncryptDecryptUtils {
     const val DECRYPT_BROADCAST: String = "decrypt_broadcast"
+    const val TAG_SOURCE = "crypt_source"
+    const val TAG_ENCRYPT_TARGET = "crypt_target"
+    const val TAG_DECRYPT_PATH = "decrypt_path"
+    const val TAG_OPEN_MODE = "open_mode"
+    const val TAG_AESCRYPT = "use_aescrypt"
 
     private val LOG: Logger = LoggerFactory.getLogger(EncryptDecryptUtils::class.java)
 
-    /**
-     * Queries database to map path and password. Starts the encryption process after database query
-     *
-     * @param path the path of file to encrypt
-     * @param password the password in plaintext
-     * @throws GeneralSecurityException Errors on encrypting file/folder
-     * @throws IOException I/O errors on encrypting file/folder
-     */
+    /** Enqueue encryption after the password dialog has completed. */
     @JvmStatic
-    @Throws(GeneralSecurityException::class, IOException::class)
     fun startEncryption(
         c: Context?,
         path: String,
         password: String?,
         intent: Intent,
     ) {
-        val destPath =
-            path.substring(
-                0,
-                path.lastIndexOf('/') + 1,
-            ) + intent.getStringExtra(EncryptService.TAG_ENCRYPT_TARGET)
-
-        // EncryptService.TAG_ENCRYPT_TARGET already has the .aze extension, no need to append again
-        if (!intent.getBooleanExtra(EncryptService.TAG_AESCRYPT, false)) {
-            val encryptedEntry = EncryptedEntry(destPath, password)
-            addEntry(encryptedEntry)
-        }
-        // start the encryption process
-        ServiceWatcherUtil.runService(c, intent)
+        val context = requireNotNull(c) { "A context is required to encrypt files." }
+        val source =
+            requireNotNull(intent.getParcelableExtra<HybridFileParcelable>(TAG_SOURCE)) {
+                "No crypto source was provided."
+            }
+        require(source.path == path) { "Encryption source does not match the selected file." }
+        val targetName =
+            requireNotNull(intent.getStringExtra(TAG_ENCRYPT_TARGET)) {
+                "An encryption output name is required."
+            }
+        val targetPath =
+            HybridFile(source.mode, source.getParent(context), targetName, source.isDirectory).path
+        val request =
+            EncryptRequest(
+                sourcePath = source.path,
+                targetPath = targetPath,
+                openMode = source.mode,
+                aesCryptMode = intent.getBooleanExtra(TAG_AESCRYPT, false),
+                credentialReference = PENDING_CREDENTIAL_REFERENCE,
+                source = source.toOperationSource(context),
+            )
+        CryptoOperationScheduler.enqueueEncrypt(
+            context,
+            request,
+            requireNotNull(password) { "An encryption password is required." }.toCharArray(),
+            source.getName(context),
+            enqueueFailureCallback(context, R.string.crypt_encryption_fail),
+        )
     }
 
     /**
@@ -106,14 +120,22 @@ object EncryptDecryptUtils {
         utilsProvider: UtilitiesProvider,
         broadcastResult: Boolean,
     ) {
-        val decryptIntent = Intent(main.context, DecryptService::class.java)
-        decryptIntent.putExtra(EncryptService.TAG_OPEN_MODE, openMode.ordinal)
-        decryptIntent.putExtra(EncryptService.TAG_SOURCE, sourceFile)
-        decryptIntent.putExtra(EncryptService.TAG_DECRYPT_PATH, decryptPath)
+        val decryptIntent =
+            Intent()
+                .putExtra(TAG_OPEN_MODE, openMode.ordinal)
+                .putExtra(TAG_SOURCE, sourceFile)
+                .putExtra(TAG_DECRYPT_PATH, decryptPath)
         val preferences = PreferenceManager.getDefaultSharedPreferences(main.requireContext())
 
         if (sourceFile.path.endsWith(CryptUtil.AESCRYPT_EXTENSION)) {
-            displayDecryptDialogForAescrypt(c, mainActivity, utilsProvider, decryptIntent, main)
+            displayDecryptDialogForAescrypt(
+                c,
+                mainActivity,
+                utilsProvider,
+                decryptIntent,
+                main,
+                createCallback(main),
+            )
         } else {
             val encryptedEntry: EncryptedEntry?
 
@@ -224,6 +246,7 @@ object EncryptDecryptUtils {
         utilsProvider: UtilitiesProvider,
         decryptIntent: Intent,
         main: MainFragment,
+        decryptButtonCallbackInterface: DecryptButtonCallbackInterface,
     ) {
         GeneralDialogCreation.showPasswordDialog(
             c!!,
@@ -234,8 +257,10 @@ object EncryptDecryptUtils {
             { dialog: MaterialDialog, which: DialogAction? ->
                 val editText =
                     dialog.view.findViewById<AppCompatEditText>(R.id.singleedittext_input)
-                decryptIntent.putExtra(EncryptService.TAG_PASSWORD, editText.text.toString())
-                ServiceWatcherUtil.runService(main.context, decryptIntent)
+                decryptButtonCallbackInterface.confirm(
+                    decryptIntent,
+                    editText.text.toString().toCharArray(),
+                )
                 dialog.dismiss()
             },
             null,
@@ -245,7 +270,14 @@ object EncryptDecryptUtils {
     private fun createCallback(main: MainFragment): DecryptButtonCallbackInterface {
         return object : DecryptButtonCallbackInterface {
             override fun confirm(intent: Intent) {
-                ServiceWatcherUtil.runService(main.context, intent)
+                enqueueDecrypt(main.requireContext(), intent, null)
+            }
+
+            override fun confirm(
+                intent: Intent,
+                credential: CharArray,
+            ) {
+                enqueueDecrypt(main.requireContext(), intent, credential)
             }
 
             override fun failed() {
@@ -256,6 +288,56 @@ object EncryptDecryptUtils {
                 ).show()
             }
         }
+    }
+
+    private fun enqueueDecrypt(
+        context: Context,
+        intent: Intent,
+        credential: CharArray?,
+    ) {
+        val source =
+            requireNotNull(intent.getParcelableExtra<HybridFileParcelable>(TAG_SOURCE)) {
+                "No crypto source was provided."
+            }
+        val targetPath =
+            requireNotNull(intent.getStringExtra(TAG_DECRYPT_PATH)) {
+                "A decryption output path is required."
+            }
+        val openMode =
+            OpenMode.getOpenMode(
+                intent.getIntExtra(TAG_OPEN_MODE, source.mode.ordinal),
+            )
+        val request =
+            DecryptRequest(
+                sourcePath = source.path,
+                targetPath = targetPath,
+                openMode = openMode,
+                source = source.toOperationSource(context),
+            )
+        CryptoOperationScheduler.enqueueDecrypt(
+            context,
+            request,
+            credential,
+            source.getName(context),
+            enqueueFailureCallback(context, R.string.crypt_decryption_fail),
+        )
+    }
+
+    private fun HybridFileParcelable.toOperationSource(context: Context) =
+        OperationSource(
+            path = path,
+            openMode = mode,
+            name = getName(context),
+            size = getSize(),
+            lastModified = lastModified(),
+            isDirectory = isDirectory,
+        )
+
+    private fun enqueueFailureCallback(
+        context: Context,
+        messageResource: Int,
+    ) = CryptoEnqueueCallback {
+        Toast.makeText(context, messageResource, Toast.LENGTH_LONG).show()
     }
 
     private fun toastDecryptionFailure(main: MainFragment) {
@@ -310,7 +392,17 @@ object EncryptDecryptUtils {
         /** Callback fired when we've confirmed the password matches the database  */
         fun confirm(intent: Intent) {}
 
+        fun confirm(
+            intent: Intent,
+            credential: CharArray,
+        ) {
+            confirm(intent)
+            credential.fill('\u0000')
+        }
+
         /** Callback fired when password doesn't match the value entered by user  */
         fun failed() {}
     }
+
+    private const val PENDING_CREDENTIAL_REFERENCE = "pending-credential-reference"
 }

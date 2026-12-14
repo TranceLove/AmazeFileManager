@@ -23,7 +23,6 @@ package com.amaze.filemanager.filesystem.compressed.extractcontents.helpers
 import android.content.Context
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
-import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition
 import com.amaze.filemanager.filesystem.FileUtil
 import com.amaze.filemanager.filesystem.MakeDirectoryOperation
@@ -52,9 +51,7 @@ class ZipExtractor(
         val entriesToExtract: MutableList<FileHeader> = ArrayList()
         try {
             val zipfile = ZipFile(filePath)
-            if (ArchivePasswordCache.getInstance().containsKey(filePath)) {
-                zipfile.setPassword(ArchivePasswordCache.getInstance()[filePath]!!.toCharArray())
-            }
+            extractionPassword?.let(zipfile::setPassword)
 
             // iterating archive elements to find file names that are to be extracted
             zipfile.fileHeaders.forEach { obj ->

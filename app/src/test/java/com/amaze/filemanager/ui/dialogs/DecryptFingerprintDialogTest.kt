@@ -29,14 +29,14 @@ import android.os.Environment
 import androidx.test.filters.SdkSuppress
 import com.afollestad.materialdialogs.MaterialDialog
 import com.amaze.filemanager.application.AppConfig
-import com.amaze.filemanager.asynchronous.services.DecryptService.TAG_DECRYPT_PATH
-import com.amaze.filemanager.asynchronous.services.DecryptService.TAG_OPEN_MODE
-import com.amaze.filemanager.asynchronous.services.DecryptService.TAG_SOURCE
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode
 import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.filesystem.RandomPathGenerator
 import com.amaze.filemanager.filesystem.files.CryptUtil.CRYPT_EXTENSION
 import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils
+import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils.TAG_DECRYPT_PATH
+import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils.TAG_OPEN_MODE
+import com.amaze.filemanager.filesystem.files.EncryptDecryptUtils.TAG_SOURCE
 import com.amaze.filemanager.shadows.ShadowFileUtils
 import com.amaze.filemanager.shadows.ShadowMultiDex
 import com.amaze.filemanager.test.ShadowTabHandler

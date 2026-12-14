@@ -21,16 +21,14 @@
 package com.amaze.filemanager.asynchronous.asynctasks.movecopy
 
 import android.app.ProgressDialog
-import android.content.Intent
 import android.view.LayoutInflater
 import android.widget.Toast
 import androidx.appcompat.widget.AppCompatCheckBox
 import com.afollestad.materialdialogs.DialogAction
 import com.afollestad.materialdialogs.MaterialDialog
 import com.amaze.filemanager.R
-import com.amaze.filemanager.asynchronous.asynctasks.fromTask
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
-import com.amaze.filemanager.asynchronous.services.CopyService
+import com.amaze.filemanager.asynchronous.work.CopyEnqueueCallback
+import com.amaze.filemanager.asynchronous.work.CopyOperationScheduler
 import com.amaze.filemanager.databinding.CopyDialogBinding
 import com.amaze.filemanager.fileoperations.filesystem.CAN_CREATE_FILES
 import com.amaze.filemanager.fileoperations.filesystem.COPY
@@ -94,13 +92,21 @@ class PreparePasteTask(strongRefMain: MainActivity) {
         isMove: Boolean,
         isRootMode: Boolean,
     ) {
-        val intent = Intent(context.get(), CopyService::class.java)
-        intent.putParcelableArrayListExtra(CopyService.TAG_COPY_SOURCES, sourceFiles)
-        intent.putExtra(CopyService.TAG_COPY_TARGET, target)
-        intent.putExtra(CopyService.TAG_COPY_OPEN_MODE, openMode.ordinal)
-        intent.putExtra(CopyService.TAG_COPY_MOVE, isMove)
-        intent.putExtra(CopyService.TAG_IS_ROOT_EXPLORER, isRootMode)
-        ServiceWatcherUtil.runService(context.get(), intent)
+        val activity = context.get() ?: return
+        val cachePath = activity.externalCacheDir?.path
+        val targetMode =
+            if (cachePath != null && target.contains(cachePath)) OpenMode.FILE else openMode
+        CopyOperationScheduler.enqueueFiles(
+            activity,
+            sourceFiles,
+            target,
+            isMove,
+            targetMode,
+            isRootMode,
+            CopyEnqueueCallback { exception ->
+                Toast.makeText(activity, exception.message ?: activity.getString(R.string.error), Toast.LENGTH_LONG).show()
+            },
+        )
     }
 
     /**
@@ -368,16 +374,15 @@ class PreparePasteTask(strongRefMain: MainActivity) {
                             isRootMode,
                         )
                 } else {
-                    fromTask(
-                        MoveFilesTask(
-                            filesToCopyPerFolder,
-                            isRootMode,
-                            targetPath,
-                            context.get()!!,
+                    for (foldersIndex in filesToCopyPerFolder.indices) {
+                        startService(
+                            filesToCopyPerFolder[foldersIndex],
+                            pathsList[foldersIndex],
                             openMode,
-                            pathsList,
-                        ),
-                    )
+                            isMove,
+                            isRootMode,
+                        )
+                    }
                 }
             }
         } else {

@@ -32,7 +32,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.work.ForegroundInfo
 import com.amaze.filemanager.R
 import com.amaze.filemanager.database.models.operations.OperationEntity
+import com.amaze.filemanager.database.models.operations.OperationSource
 import com.amaze.filemanager.database.models.operations.OperationType
+import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.ui.activities.MainActivity
 import com.amaze.filemanager.ui.notifications.NotificationConstants
 
@@ -77,8 +79,46 @@ class OperationNotificationController(
         notificationManager.cancel(operation.notificationId)
     }
 
-    fun notifyFailure(failureSummary: String) {
+    fun notifyFailure(
+        failureSummary: String,
+        failedSources: List<OperationSource> = emptyList(),
+    ) {
         require(failureSummary.isNotBlank()) { "Failure summary must not be blank." }
+        val failedItems =
+            ArrayList<HybridFileParcelable>().apply {
+                failedSources.forEach { source ->
+                    add(
+                        HybridFileParcelable(
+                            source.path,
+                            null,
+                            source.lastModified,
+                            source.size,
+                            source.isDirectory,
+                        ).apply {
+                            mode = source.openMode
+                            name = source.name
+                        },
+                    )
+                }
+            }
+        val contentIntent =
+            if (failedItems.isEmpty()) {
+                contentPendingIntent("failure")
+            } else {
+                val intent =
+                    Intent(applicationContext, MainActivity::class.java)
+                        .putParcelableArrayListExtra(
+                            MainActivity.TAG_INTENT_FILTER_FAILED_OPS,
+                            failedItems,
+                        )
+                        .setData(operationUri("failed"))
+                PendingIntent.getActivity(
+                    applicationContext,
+                    operation.notificationId,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
         val builder =
             NotificationCompat
                 .Builder(applicationContext, NotificationConstants.CHANNEL_NORMAL_ID)
@@ -86,7 +126,7 @@ class OperationNotificationController(
                 .setContentTitle(applicationContext.getString(R.string.operation_unsuccesful))
                 .setContentText(failureSummary)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(failureSummary))
-                .setContentIntent(contentPendingIntent("failure"))
+                .setContentIntent(contentIntent)
                 .setAutoCancel(true)
         NotificationConstants.setMetadata(applicationContext, builder, NotificationConstants.TYPE_NORMAL)
         notificationManager.notify(operation.notificationId, builder.build())
@@ -198,6 +238,7 @@ class OperationNotificationController(
     private fun operationTitle(): Int =
         when (operation.type) {
             OperationType.COPY -> R.string.copying
+            OperationType.MOVE -> R.string.moving
             OperationType.ENCRYPT -> R.string.crypt_encrypting
             OperationType.DECRYPT -> R.string.crypt_decrypting
             OperationType.EXTRACT -> R.string.extracting

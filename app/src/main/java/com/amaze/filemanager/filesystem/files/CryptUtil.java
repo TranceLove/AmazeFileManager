@@ -39,7 +39,6 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 
 import com.amaze.filemanager.BuildConfig;
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
 import com.amaze.filemanager.fileoperations.exceptions.ShellNotRunningException;
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode;
 import com.amaze.filemanager.filesystem.HybridFile;
@@ -77,8 +76,7 @@ import androidx.annotation.Nullable;
  * <p>We use buffered streams to process files, usage of NIO will probably mildly effect the
  * performance.
  *
- * <p>Be sure to use constructors to encrypt/decrypt files only, and to call service through {@link
- * ServiceWatcherUtil} and to initialize watchers beforehand
+ * <p>Run operations on a background thread and provide callbacks for progress and cancellation.
  */
 public class CryptUtil {
 
@@ -104,8 +102,7 @@ public class CryptUtil {
    * <p>Make sure you're done with encrypting password for this file and map it with this file in
    * database
    *
-   * <p>Be sure to use constructors to encrypt/decrypt files only, and to call service through
-   * {@link ServiceWatcherUtil} and to initialize watchers beforehand
+   * <p>Run operations on a background thread and provide callbacks for progress and cancellation.
    *
    * @param sourceFile the file to encrypt
    */
@@ -172,8 +169,7 @@ public class CryptUtil {
    * decrypt the file in the same (or in a custom preference) directory Make sure to decrypt and
    * check user provided passwords beforehand from database
    *
-   * <p>Be sure to use constructors to encrypt/decrypt files only, and to call service through
-   * {@link ServiceWatcherUtil} and to initialize watchers beforehand
+   * <p>Run operations on a background thread and provide callbacks for progress and cancellation.
    *
    * @param baseFile the encrypted file
    * @param targetPath the directory in which file is to be decrypted the source's parent in normal
@@ -489,7 +485,7 @@ public class CryptUtil {
 
       @Override
       public void onBytesProcessed(long bytes) {
-        ServiceWatcherUtil.position += bytes;
+        // Progress is tracked directly by the operation's callbacks.
       }
     };
   }

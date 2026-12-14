@@ -29,7 +29,6 @@ import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.filesystem.files.CryptOperationCallbacks
 import com.amaze.filemanager.filesystem.files.CryptUtil
 import com.amaze.filemanager.filesystem.files.FileUtils
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -39,10 +38,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import java.io.IOException
-import java.security.GeneralSecurityException
 import java.util.ArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -218,80 +214,7 @@ class CryptOperationRunner(
 
     companion object {
         private const val CANCELLATION_POLL_MILLIS = 250L
-
-        @JvmStatic
-        @Throws(GeneralSecurityException::class, IOException::class)
-        fun runLegacy(
-            context: Context,
-            request: EncryptRequest,
-            credential: CharArray,
-            progressCallback: LegacyCryptProgressCallback,
-            cancellationCallback: LegacyCryptCancellationCallback,
-        ): CryptOperationResult =
-            runBlocking {
-                createLegacyRunner(context, progressCallback, cancellationCallback)
-                    .encrypt(request, credential)
-                    .also { result -> result.failedSourcePaths.forEach(progressCallback::onFailedSource) }
-            }
-
-        @JvmStatic
-        @Throws(GeneralSecurityException::class, IOException::class)
-        fun runLegacy(
-            context: Context,
-            request: DecryptRequest,
-            credential: CharArray,
-            progressCallback: LegacyCryptProgressCallback,
-            cancellationCallback: LegacyCryptCancellationCallback,
-        ): CryptOperationResult =
-            runBlocking {
-                createLegacyRunner(context, progressCallback, cancellationCallback)
-                    .decrypt(request, credential)
-                    .also { result -> result.failedSourcePaths.forEach(progressCallback::onFailedSource) }
-            }
-
-        private fun createLegacyRunner(
-            context: Context,
-            progressCallback: LegacyCryptProgressCallback,
-            cancellationCallback: LegacyCryptCancellationCallback,
-        ): CryptOperationRunner {
-            val reporter =
-                object : OperationProgressReporter {
-                    override suspend fun report(
-                        progress: OperationProgress,
-                        finalUpdate: Boolean,
-                    ) {
-                        progressCallback.onProgress(progress)
-                    }
-
-                    override suspend fun markStalled() = Unit
-
-                    override suspend fun markResumed() = Unit
-
-                    override fun stopMonitoring() = Unit
-                }
-            val cancellationChecker =
-                object : OperationCancellationChecker {
-                    override suspend fun isCancellationRequested(): Boolean = cancellationCallback.isCancellationRequested()
-
-                    override suspend fun throwIfCancellationRequested() {
-                        if (isCancellationRequested()) {
-                            throw CancellationException("Crypto operation was cancelled.")
-                        }
-                    }
-                }
-            return CryptOperationRunner(context, reporter, cancellationChecker)
-        }
     }
-}
-
-interface LegacyCryptProgressCallback {
-    fun onProgress(progress: OperationProgress)
-
-    fun onFailedSource(path: String)
-}
-
-fun interface LegacyCryptCancellationCallback {
-    fun isCancellationRequested(): Boolean
 }
 
 data class CryptOperationResult(

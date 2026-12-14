@@ -80,10 +80,7 @@ import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.asynchronous.SaveOnDataUtilsChange;
 import com.amaze.filemanager.asynchronous.asynctasks.CloudLoaderAsyncTask;
 import com.amaze.filemanager.asynchronous.asynctasks.DeleteTask;
-import com.amaze.filemanager.asynchronous.asynctasks.TaskKt;
-import com.amaze.filemanager.asynchronous.asynctasks.movecopy.MoveFilesTask;
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
-import com.amaze.filemanager.asynchronous.services.CopyService;
+import com.amaze.filemanager.asynchronous.work.CopyOperationScheduler;
 import com.amaze.filemanager.asynchronous.work.OperationNotificationController;
 import com.amaze.filemanager.database.CloudContract;
 import com.amaze.filemanager.database.CloudHandler;
@@ -1693,10 +1690,21 @@ public class MainActivity extends PermissionsActivity
                 }
                 for (int i = 0; i < oparrayListList.size(); i++) {
                   ArrayList<HybridFileParcelable> sourceList = oparrayListList.get(i);
-                  Intent intent1 = new Intent(this, CopyService.class);
-                  intent1.putExtra(CopyService.TAG_COPY_SOURCES, sourceList);
-                  intent1.putExtra(CopyService.TAG_COPY_TARGET, oppatheList.get(i));
-                  ServiceWatcherUtil.runService(this, intent1);
+                  CopyOperationScheduler.enqueueFiles(
+                      this,
+                      sourceList,
+                      oppatheList.get(i),
+                      false,
+                      OpenMode.FILE,
+                      false,
+                      exception ->
+                          Toast.makeText(
+                                  this,
+                                  exception.getMessage() == null
+                                      ? getString(R.string.error)
+                                      : exception.getMessage(),
+                                  Toast.LENGTH_LONG)
+                              .show());
                 }
                 break;
               case MOVE: // moving
@@ -1710,14 +1718,23 @@ public class MainActivity extends PermissionsActivity
                   oppathe = "";
                 }
 
-                TaskKt.fromTask(
-                    new MoveFilesTask(
-                        oparrayListList,
-                        isRootExplorer(),
-                        mainFragment.getCurrentPath(),
-                        this,
-                        OpenMode.FILE,
-                        oppatheList));
+                for (int i = 0; i < oparrayListList.size(); i++) {
+                  CopyOperationScheduler.enqueueFiles(
+                      this,
+                      oparrayListList.get(i),
+                      oppatheList.get(i),
+                      true,
+                      OpenMode.FILE,
+                      isRootExplorer(),
+                      exception ->
+                          Toast.makeText(
+                                  this,
+                                  exception.getMessage() == null
+                                      ? getString(R.string.error)
+                                      : exception.getMessage(),
+                                  Toast.LENGTH_LONG)
+                              .show());
+                }
                 break;
               case NEW_FOLDER: // mkdir
                 mainActivityHelper.mkDir(

@@ -22,7 +22,6 @@ package com.amaze.filemanager.utils
 
 import android.util.Log
 import com.amaze.filemanager.BuildConfig
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
 import com.amaze.filemanager.filesystem.files.CryptOperationCallbacks
 import java.io.IOException
 import java.io.InputStream
@@ -231,7 +230,7 @@ class AESCrypt private constructor(
                 override fun onFileStarted(name: String) = Unit
 
                 override fun onBytesProcessed(bytes: Long) {
-                    ServiceWatcherUtil.position += bytes
+                    Unit
                 }
             },
         )

@@ -65,7 +65,11 @@ class ExtractOperationRunner(
 ) {
     private val applicationContext = context.applicationContext
 
-    suspend fun run(request: ExtractRequest): ExtractOperationResult? =
+    suspend fun run(
+        request: ExtractRequest,
+        credential: CharArray? = null,
+        useLegacyPasswordCache: Boolean = false,
+    ): ExtractOperationResult? =
         coroutineScope {
             request.validate()
             require(cancellationPollMillis > 0) { "Cancellation polling interval must be positive." }
@@ -162,6 +166,9 @@ class ExtractOperationRunner(
                         updatePosition,
                     ) ?: return@coroutineScope null
 
+                if (!useLegacyPasswordCache) {
+                    extractor.setOperationPassword(credential)
+                }
                 withContext(Dispatchers.IO) {
                     if (request.selectedEntries.isEmpty()) {
                         extractor.extractEverything()
@@ -233,7 +240,8 @@ class ExtractOperationRunner(
                     }
                 }
             return runBlocking {
-                ExtractOperationRunner(context, reporter, cancellationChecker).run(request)
+                ExtractOperationRunner(context, reporter, cancellationChecker)
+                    .run(request, useLegacyPasswordCache = true)
             }
         }
     }

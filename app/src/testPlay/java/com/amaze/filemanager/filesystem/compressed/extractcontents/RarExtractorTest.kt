@@ -38,6 +38,39 @@ class RarExtractorTest : AbstractArchiveExtractorTest() {
 
     override fun extractorClass(): Class<out Extractor?> = RarExtractor::class.java
 
+    @Test
+    fun reportsExtractedBytesThroughProvidedCallback() {
+        var reportedBytes = 0L
+        val outputDir = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "rar-progress")
+        val extractor =
+            RarExtractor(
+                ApplicationProvider.getApplicationContext(),
+                archiveFile.absolutePath,
+                outputDir.absolutePath,
+                object : Extractor.OnUpdate {
+                    override fun onStart(
+                        totalBytes: Long,
+                        firstEntryName: String,
+                    ) = Unit
+
+                    override fun onUpdate(entryPath: String) = Unit
+
+                    override fun isCancelled(): Boolean = false
+
+                    override fun onFinish() = Unit
+                },
+                { bytes -> reportedBytes += bytes },
+            )
+        try {
+            extractor.extractFiles(arrayOf("test-archive/1/8"))
+            assertEquals(2L, reportedBytes)
+            assertEquals(2L, File(outputDir, "test-archive/1/8").length())
+            assertFalse(File(outputDir, "test-archive/2/7").exists())
+        } finally {
+            outputDir.deleteRecursively()
+        }
+    }
+
     /**
      * Test [RarExtractor.tryExtractSmallestFileInArchive].
      *

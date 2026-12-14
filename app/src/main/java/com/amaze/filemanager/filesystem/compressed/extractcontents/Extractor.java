@@ -30,11 +30,13 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 
+import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache;
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition;
 
 import android.content.Context;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 public abstract class Extractor {
 
@@ -43,6 +45,8 @@ public abstract class Extractor {
   protected OnUpdate listener;
   protected List<String> invalidArchiveEntries;
   protected UpdatePosition updatePosition;
+  private boolean operationPasswordSpecified;
+  private char[] operationPassword;
 
   public Extractor(
       @NonNull Context context,
@@ -81,6 +85,18 @@ public abstract class Extractor {
 
   public void extractEverything() throws IOException {
     extractWithFilter((relativePath, isDir) -> true);
+  }
+
+  public void setOperationPassword(@Nullable char[] password) {
+    operationPasswordSpecified = true;
+    operationPassword = password;
+  }
+
+  @Nullable
+  protected char[] getExtractionPassword() {
+    if (operationPasswordSpecified) return operationPassword;
+    String cachedPassword = ArchivePasswordCache.getInstance().get(filePath);
+    return cachedPassword == null ? null : cachedPassword.toCharArray();
   }
 
   public List<String> getInvalidArchiveEntries() {

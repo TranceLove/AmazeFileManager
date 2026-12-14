@@ -319,11 +319,6 @@ public abstract class AbstractProgressiveService extends Service
     void refresh();
   }
 
-  @Override
-  public boolean isDecryptService() {
-    return false;
-  }
-
   /** Displays a notification, sends intent and cancels progress if there were some failures */
   void finalizeNotification(ArrayList<HybridFile> failedOps, boolean move) {
     clearDataPackages();

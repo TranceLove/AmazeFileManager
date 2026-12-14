@@ -23,9 +23,14 @@ package com.amaze.filemanager.asynchronous.work
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.amaze.filemanager.database.models.operations.ExtractRequest
+import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache
 import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import net.lingala.zip4j.ZipFile
+import net.lingala.zip4j.model.ZipParameters
+import net.lingala.zip4j.model.enums.EncryptionMethod
+import org.apache.commons.compress.PasswordRequiredException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -78,6 +83,52 @@ class ExtractOperationRunnerTest {
                 assertTrue(progress.any { it.bytesCompleted == 6L })
                 assertEquals(1L, progress.last().itemsCompleted)
             } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun passwordAttemptsAreIndependentOfSharedArchiveCache() =
+        runBlocking {
+            val directory = createTempDirectory()
+            val archive = File(directory, "encrypted.zip")
+            val source = File(directory, "secret.txt").apply { writeText("encrypted content") }
+            val password = "correct-password".toCharArray()
+            try {
+                ZipFile(archive, password).addFile(
+                    source,
+                    ZipParameters().apply {
+                        isEncryptFiles = true
+                        encryptionMethod = EncryptionMethod.AES
+                    },
+                )
+                val request =
+                    ExtractRequest(
+                        archivePath = archive.absolutePath,
+                        selectedEntries = emptyList(),
+                        outputDirectory = File(directory, "output").absolutePath,
+                        overwriteExisting = true,
+                    )
+                val runner =
+                    ExtractOperationRunner(
+                        context,
+                        RecordingProgressReporter(CopyOnWriteArrayList()),
+                        cancellationChecker { false },
+                    )
+                ArchivePasswordCache.getInstance()[archive.absolutePath] = "correct-password"
+
+                val missing = runCatching { runner.run(request) }.exceptionOrNull()
+                val wrong = runCatching { runner.run(request, "incorrect".toCharArray()) }.exceptionOrNull()
+                ArchivePasswordCache.getInstance()[archive.absolutePath] = "incorrect"
+                val result = runner.run(request, password)
+
+                assertTrue(missing is PasswordRequiredException)
+                assertTrue(wrong is PasswordRequiredException)
+                assertEquals(emptyList<String>(), result?.invalidArchiveEntries)
+                assertEquals("encrypted content", File(request.outputDirectory, source.name).readText())
+            } finally {
+                ArchivePasswordCache.getInstance().remove(archive.absolutePath)
+                password.fill('\u0000')
                 directory.deleteRecursively()
             }
         }

@@ -20,14 +20,62 @@
 
 package com.amaze.filemanager.filesystem.compressed.extractcontents
 
+import android.content.Context
 import android.os.Environment
+import androidx.test.core.app.ApplicationProvider
 import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache
+import com.amaze.filemanager.fileoperations.utils.UpdatePosition
 import org.junit.Assert
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
 
 abstract class AbstractExtractorPasswordProtectedArchivesTest : AbstractArchiveExtractorTest() {
+    @Test
+    fun operationPasswordIsIndependentOfCachedPassword() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val output = File(context.cacheDir, "extract-operation-password")
+        val password = "123456".toCharArray()
+        val listener =
+            object : Extractor.OnUpdate {
+                override fun onStart(
+                    totalBytes: Long,
+                    firstEntryName: String,
+                ) = Unit
+
+                override fun onUpdate(entryPath: String) = Unit
+
+                override fun onFinish() = Unit
+
+                override fun isCancelled(): Boolean = false
+            }
+
+        fun newExtractor(): Extractor =
+            extractorClass().getConstructor(
+                Context::class.java,
+                String::class.java,
+                String::class.java,
+                Extractor.OnUpdate::class.java,
+                UpdatePosition::class.java,
+            ).newInstance(context, archiveFile.absolutePath, output.absolutePath, listener, UpdatePosition { })
+
+        try {
+            ArchivePasswordCache.getInstance()[archiveFile.absolutePath] = "123456"
+            val withoutPassword = newExtractor().apply { setOperationPassword(null) }
+            val error = runCatching { withoutPassword.extractEverything() }.exceptionOrNull()
+            assertTrue(error is IOException)
+
+            ArchivePasswordCache.getInstance()[archiveFile.absolutePath] = "incorrect"
+            val withPassword = newExtractor().apply { setOperationPassword(password) }
+            withPassword.extractEverything()
+            assertTrue(File(output, "test-archive/1/8").isFile)
+        } finally {
+            password.fill('\u0000')
+            output.deleteRecursively()
+        }
+    }
+
     /**
      * Test extract files without password.
      */

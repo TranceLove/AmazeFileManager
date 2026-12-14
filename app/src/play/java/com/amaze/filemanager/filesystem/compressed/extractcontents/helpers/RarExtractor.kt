@@ -22,8 +22,6 @@ package com.amaze.filemanager.filesystem.compressed.extractcontents.helpers
 
 import android.content.Context
 import android.os.Build
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
-import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition
 import com.amaze.filemanager.filesystem.FileUtil
 import com.amaze.filemanager.filesystem.MakeDirectoryOperation
@@ -60,9 +58,10 @@ class RarExtractor(
         try {
             var totalBytes: Long = 0
             val file = File(filePath)
+            val password = extractionPassword?.concatToString()
             val rarFile =
                 runCatching {
-                    ArchivePasswordCache.getInstance()[filePath]?.let {
+                    password?.let {
                         Archive(file, it).also { archive ->
                             archive.password = it
                         }
@@ -73,7 +72,7 @@ class RarExtractor(
                         // password-protected RAR with wrong password, hence have to distinguish two
                         // situations
                         (
-                            !ArchivePasswordCache.getInstance().containsKey(filePath) &&
+                            password == null &&
                                 CorruptHeaderException::class.java.isAssignableFrom(it::class.java)
                         ) or
                             MainHeaderNullException::class.java.isAssignableFrom(it::class.java) -> {
@@ -95,7 +94,7 @@ class RarExtractor(
                 }.getOrNull()!!
 
             if (rarFile.isPasswordProtectedCompat() || rarFile.isEncrypted) {
-                if (ArchivePasswordCache.getInstance().containsKey(filePath)) {
+                if (password != null) {
                     runCatching {
                         tryExtractSmallestFileInArchive(context, rarFile)
                     }.onFailure {
@@ -110,13 +109,16 @@ class RarExtractor(
 
             val fileHeaders: List<FileHeader>
             // iterating archive elements to find file names that are to be extracted
-            rarFile.fileHeaders.partition { header ->
-                CompressedHelper.isEntryPathValid(header.fileName)
-            }.apply {
-                fileHeaders = first
-                totalBytes = first.sumOf { it.fullUnpackSize }
-                invalidArchiveEntries = second.map { it.fileName }
-            }
+            val (validHeaders, invalidHeaders) =
+                rarFile.fileHeaders.partition { header ->
+                    CompressedHelper.isEntryPathValid(header.fileName)
+                }
+            fileHeaders =
+                validHeaders.filter { header ->
+                    filter.shouldExtract(fixEntryName(header.fileName), header.isDirectory)
+                }
+            totalBytes = fileHeaders.sumOf { it.fullUnpackSize }
+            invalidArchiveEntries = invalidHeaders.map { it.fileName }
 
             if (fileHeaders.isNotEmpty()) {
                 listener.onStart(totalBytes, fileHeaders[0].fileName)
@@ -178,7 +180,7 @@ class RarExtractor(
             while (inputStream.read(buf).also { len = it } != -1) {
                 if (!listener.isCancelled) {
                     outputStream.write(buf, 0, len)
-                    ServiceWatcherUtil.position += len.toLong()
+                    updatePosition.updatePosition(len.toLong())
                 } else {
                     break
                 }
