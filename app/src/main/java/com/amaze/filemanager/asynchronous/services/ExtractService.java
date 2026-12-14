@@ -25,6 +25,8 @@ import static android.app.PendingIntent.FLAG_UPDATE_CURRENT;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.concurrent.CancellationException;
 
 import org.apache.commons.compress.PasswordRequiredException;
 import org.slf4j.Logger;
@@ -34,6 +36,8 @@ import org.tukaani.xz.CorruptedInputException;
 import com.amaze.filemanager.R;
 import com.amaze.filemanager.application.AppConfig;
 import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
+import com.amaze.filemanager.asynchronous.work.ExtractOperationRunner;
+import com.amaze.filemanager.database.models.operations.ExtractRequest;
 import com.amaze.filemanager.fileoperations.filesystem.compressed.ArchivePasswordCache;
 import com.amaze.filemanager.filesystem.compressed.CompressedHelper;
 import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor;
@@ -276,63 +280,54 @@ public class ExtractService extends AbstractProgressiveService {
 
         if (entriesToExtract != null && entriesToExtract.length == 0) entriesToExtract = null;
 
-        final Extractor extractor =
-            CompressedHelper.getExtractorInstance(
-                extractService.getApplicationContext(),
-                f,
-                extractionPath,
-                new Extractor.OnUpdate() {
-                  private int sourceFilesProcessed = 0;
-
-                  @Override
-                  public void onStart(long totalBytes, String firstEntryName) {
-                    // setting total bytes calculated from zip entries
-                    progressHandler.setTotalSize(totalBytes);
-
-                    extractService.addFirstDatapoint(firstEntryName, 1, totalBytes, false);
-
-                    watcherUtil = new ServiceWatcherUtil(progressHandler);
-                    watcherUtil.watch(ExtractService.this);
-                  }
-
-                  @Override
-                  public void onUpdate(String entryPath) {
-                    progressHandler.setFileName(entryPath);
-                    if (entriesToExtract != null) {
-                      progressHandler.setSourceFilesProcessed(sourceFilesProcessed++);
-                    }
-                  }
-
-                  @Override
-                  public void onFinish() {
-                    if (entriesToExtract == null) {
-                      progressHandler.setSourceFilesProcessed(1);
-                    }
-                  }
-
-                  @Override
-                  public boolean isCancelled() {
-                    return progressHandler.getCancelled();
-                  }
-                },
-                ServiceWatcherUtil.UPDATE_POSITION);
-
-        if (extractor == null) {
-          Toast.makeText(
-                  getApplicationContext(),
-                  R.string.error_cant_decompress_that_file,
-                  Toast.LENGTH_LONG)
-              .show();
-          return false;
-        }
-
         try {
-          if (entriesToExtract != null) {
-            extractor.extractFiles(entriesToExtract);
-          } else {
-            extractor.extractEverything();
+          final boolean[] watcherStarted = {false};
+          final String[] selectedEntries = entriesToExtract;
+          final com.amaze.filemanager.asynchronous.work.ExtractOperationResult result =
+              ExtractOperationRunner.runLegacy(
+                  extractService.getApplicationContext(),
+                  new ExtractRequest(
+                      compressedPath,
+                      selectedEntries == null
+                          ? java.util.Collections.emptyList()
+                          : Arrays.asList(selectedEntries),
+                      extractionPath,
+                      true),
+                  progress -> {
+                    progressHandler.setTotalSize(
+                        progress.getBytesTotal() == null
+                            ? getTotalSize(compressedPath)
+                            : progress.getBytesTotal());
+                    progressHandler.setSourceFilesProcessed((int) progress.getItemsCompleted());
+                    if (progress.getCurrentItem() != null) {
+                      progressHandler.setFileName(progress.getCurrentItem());
+                    }
+                    ServiceWatcherUtil.position = progress.getBytesCompleted();
+                    if (!watcherStarted[0]) {
+                      watcherStarted[0] = true;
+                      extractService.addFirstDatapoint(
+                          progress.getCurrentItem() == null
+                              ? f.getName()
+                              : progress.getCurrentItem(),
+                          1,
+                          progressHandler.getTotalSize(),
+                          false);
+                      watcherUtil = new ServiceWatcherUtil(progressHandler);
+                      watcherUtil.watch(ExtractService.this);
+                    }
+                  },
+                  () -> progressHandler.getCancelled() || isCancelled());
+          if (result == null) {
+            Toast.makeText(
+                    getApplicationContext(),
+                    R.string.error_cant_decompress_that_file,
+                    Toast.LENGTH_LONG)
+                .show();
+            return false;
           }
-          return (extractor.getInvalidArchiveEntries().size() == 0);
+          return result.getInvalidArchiveEntries().isEmpty();
+        } catch (CancellationException e) {
+          return false;
         } catch (Extractor.EmptyArchiveNotice e) {
           LOG.error("Archive " + compressedPath + " is an empty archive");
           AppConfig.toast(

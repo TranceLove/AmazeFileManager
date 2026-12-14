@@ -73,6 +73,7 @@ abstract class AbstractCommonsCompressedFileExtractor(
                             var len: Int
                             val buf = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
                             while (inputStream.read(buf).also { len = it } != -1) {
+                                if (listener.isCancelled) break
                                 it.write(buf, 0, len)
                                 updatePosition.updatePosition(len.toLong())
                             }

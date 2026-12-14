@@ -29,7 +29,13 @@ import com.amaze.filemanager.database.OperationDatabase
 import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.database.models.operations.ZipRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -81,6 +87,7 @@ class OperationProgressReportingTest {
                     notificationUpdater = notificationUpdater,
                     elapsedRealtime = { elapsed },
                     wallClockMillis = { wallClock++ },
+                    watchdogScope = CoroutineScope(currentCoroutineContext()),
                 )
             val firstProgress =
                 OperationProgress(
@@ -91,18 +98,22 @@ class OperationProgressReportingTest {
                     currentItem = "archive.zip",
                 )
 
-            reporter.report(firstProgress)
-            elapsed = 100
-            reporter.report(firstProgress.copy(bytesCompleted = 2_000))
-            elapsed = 1_000
-            reporter.report(firstProgress.copy(bytesCompleted = 2_500))
-            reporter.report(firstProgress.copy(bytesCompleted = 3_000), finalUpdate = true)
+            try {
+                reporter.report(firstProgress)
+                elapsed = 100
+                reporter.report(firstProgress.copy(bytesCompleted = 2_000))
+                elapsed = 1_000
+                reporter.report(firstProgress.copy(bytesCompleted = 2_500))
+                reporter.report(firstProgress.copy(bytesCompleted = 3_000), finalUpdate = true)
 
-            assertEquals(3, workProgress.size)
-            assertEquals(3_000L, workProgress.last().getLong(BYTES_COMPLETED_KEY, -1L))
-            assertEquals(3, notificationUpdater.progress.size)
-            assertEquals(3, database.operationDao().getProgressSamples(operationId).size)
-            assertEquals(3_000L, database.operationDao().getOperation(operationId)?.bytesCompleted)
+                assertEquals(3, workProgress.size)
+                assertEquals(3_000L, workProgress.last().getLong(BYTES_COMPLETED_KEY, -1L))
+                assertEquals(3, notificationUpdater.progress.size)
+                assertEquals(3, database.operationDao().getProgressSamples(operationId).size)
+                assertEquals(3_000L, database.operationDao().getOperation(operationId)?.bytesCompleted)
+            } finally {
+                reporter.stopMonitoring()
+            }
         }
 
     @Test
@@ -118,20 +129,87 @@ class OperationProgressReportingTest {
                     notificationUpdater = notificationUpdater,
                     elapsedRealtime = { 0L },
                     wallClockMillis = { 10_000L },
+                    watchdogScope = CoroutineScope(currentCoroutineContext()),
                 )
 
-            reporter.markStalled()
-            assertEquals(
-                OperationState.PAUSED_OR_STALLED,
-                database.operationDao().getOperation(operationId)?.state,
-            )
-            reporter.markResumed()
-            assertEquals(
-                OperationState.RUNNING,
-                database.operationDao().getOperation(operationId)?.state,
-            )
-            assertEquals(1, notificationUpdater.stalledCount)
-            assertEquals(1, notificationUpdater.resumedCount)
+            try {
+                reporter.markStalled()
+                assertEquals(
+                    OperationState.PAUSED_OR_STALLED,
+                    database.operationDao().getOperation(operationId)?.state,
+                )
+                reporter.markResumed()
+                assertEquals(
+                    OperationState.RUNNING,
+                    database.operationDao().getOperation(operationId)?.state,
+                )
+                assertEquals(1, notificationUpdater.stalledCount)
+                assertEquals(1, notificationUpdater.resumedCount)
+            } finally {
+                reporter.stopMonitoring()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun watchdogMarksOperationStalledAndResumesWhenProgressReturns() =
+        runTest {
+            val operationId = createRunningOperation()
+            val notificationUpdater = RecordingNotificationUpdater()
+            var elapsed = 0L
+            val reporter =
+                WorkerOperationProgressReporter(
+                    operationId = operationId,
+                    repository = repository,
+                    setWorkProgress = {},
+                    notificationUpdater = notificationUpdater,
+                    elapsedRealtime = { elapsed },
+                    wallClockMillis = { 10_000L + elapsed },
+                    watchdogScope = backgroundScope,
+                    stallTimeoutMillis = 300L,
+                    watchdogPollMillis = 100L,
+                )
+
+            try {
+                reporter.report(
+                    OperationProgress(
+                        itemsTotal = 1,
+                        itemsCompleted = 0,
+                        bytesTotal = 10,
+                        bytesCompleted = 0,
+                        currentItem = "archive.zip",
+                    ),
+                )
+                elapsed = 300L
+                advanceTimeBy(300L)
+                runCurrent()
+
+                assertEquals(
+                    OperationState.PAUSED_OR_STALLED,
+                    database.operationDao().getOperation(operationId)?.state,
+                )
+                elapsed++
+                reporter.report(
+                    OperationProgress(
+                        itemsTotal = 1,
+                        itemsCompleted = 0,
+                        bytesTotal = 10,
+                        bytesCompleted = 1,
+                        currentItem = "archive.zip",
+                    ),
+                    finalUpdate = true,
+                )
+
+                assertEquals(1, notificationUpdater.resumedCount)
+                assertEquals(
+                    OperationState.RUNNING,
+                    database.operationDao().getOperation(operationId)?.state,
+                )
+                assertEquals(1, notificationUpdater.stalledCount)
+                assertEquals(1, notificationUpdater.resumedCount)
+            } finally {
+                reporter.stopMonitoring()
+            }
         }
 
     @Test

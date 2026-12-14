@@ -25,6 +25,13 @@ import androidx.work.workDataOf
 import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.operations.OperationProgressSampleEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class OperationProgress(
     val itemsTotal: Long?,
@@ -50,6 +57,8 @@ interface OperationProgressReporter {
     suspend fun markStalled()
 
     suspend fun markResumed()
+
+    fun stopMonitoring()
 }
 
 interface OperationNotificationUpdater {
@@ -73,8 +82,20 @@ class WorkerOperationProgressReporter(
     private val notificationUpdater: OperationNotificationUpdater,
     private val elapsedRealtime: () -> Long,
     private val wallClockMillis: () -> Long,
+    watchdogScope: CoroutineScope,
+    stallTimeoutMillis: Long = STALL_TIMEOUT_MILLIS,
+    watchdogPollMillis: Long = WATCHDOG_POLL_MILLIS,
 ) : OperationProgressReporter {
     private var lastReportElapsed: Long? = null
+    private val progressWatchdog =
+        OperationProgressWatchdog(
+            scope = watchdogScope,
+            elapsedRealtime = elapsedRealtime,
+            stallTimeoutMillis = stallTimeoutMillis,
+            pollIntervalMillis = watchdogPollMillis,
+            onStalled = { updateStalledState(stalled = true) },
+            onResumed = { updateStalledState(stalled = false) },
+        )
 
     override suspend fun report(
         progress: OperationProgress,
@@ -86,6 +107,7 @@ class WorkerOperationProgressReporter(
             return
         }
 
+        progressWatchdog.recordProgress()
         val sampledAt = wallClockMillis()
         val recorded =
             repository.recordProgress(
@@ -107,14 +129,30 @@ class WorkerOperationProgressReporter(
     }
 
     override suspend fun markStalled() {
-        if (repository.markStalled(operationId)) {
-            notificationUpdater.markStalled()
-        }
+        progressWatchdog.markStalled()
     }
 
     override suspend fun markResumed() {
-        if (repository.markResumed(operationId)) {
-            notificationUpdater.markResumed()
+        progressWatchdog.markResumed()
+    }
+
+    override fun stopMonitoring() {
+        progressWatchdog.stop()
+    }
+
+    private suspend fun updateStalledState(stalled: Boolean) {
+        val updated =
+            if (stalled) {
+                repository.markStalled(operationId)
+            } else {
+                repository.markResumed(operationId)
+            }
+        if (updated) {
+            if (stalled) {
+                notificationUpdater.markStalled()
+            } else {
+                notificationUpdater.markResumed()
+            }
         }
     }
 
@@ -128,6 +166,8 @@ class WorkerOperationProgressReporter(
         )
 
     companion object {
+        private const val STALL_TIMEOUT_MILLIS = 6_000L
+        private const val WATCHDOG_POLL_MILLIS = 1_000L
         private const val REPORT_INTERVAL_MILLIS = 1_000L
         private const val UNKNOWN_TOTAL = -1L
         private const val ITEMS_TOTAL_KEY = "items_total"
@@ -135,6 +175,81 @@ class WorkerOperationProgressReporter(
         private const val BYTES_TOTAL_KEY = "bytes_total"
         private const val BYTES_COMPLETED_KEY = "bytes_completed"
         private const val CURRENT_ITEM_KEY = "current_item"
+    }
+}
+
+private class OperationProgressWatchdog(
+    scope: CoroutineScope,
+    private val elapsedRealtime: () -> Long,
+    private val stallTimeoutMillis: Long,
+    private val pollIntervalMillis: Long,
+    private val onStalled: suspend () -> Unit,
+    private val onResumed: suspend () -> Unit,
+) {
+    private val mutex = Mutex()
+    private var lastProgressAt: Long? = null
+    private var stalled = false
+    private val monitorJob: Job
+
+    init {
+        require(stallTimeoutMillis > 0) { "Stall timeout must be positive." }
+        require(pollIntervalMillis > 0) { "Watchdog poll interval must be positive." }
+        monitorJob =
+            scope.launch {
+                while (isActive) {
+                    delay(pollIntervalMillis)
+                    checkForStall()
+                }
+            }
+    }
+
+    fun stop() {
+        monitorJob.cancel()
+    }
+
+    suspend fun recordProgress() {
+        mutex.withLock {
+            lastProgressAt = elapsedRealtime()
+            if (stalled) {
+                stalled = false
+                onResumed()
+            }
+        }
+    }
+
+    suspend fun markStalled() {
+        mutex.withLock {
+            transitionToStalled()
+        }
+    }
+
+    suspend fun markResumed() {
+        mutex.withLock {
+            transitionToResumed()
+        }
+    }
+
+    private suspend fun checkForStall() {
+        mutex.withLock {
+            val lastProgress = lastProgressAt ?: return
+            if (!stalled && elapsedRealtime() - lastProgress >= stallTimeoutMillis) {
+                transitionToStalled()
+            }
+        }
+    }
+
+    private suspend fun transitionToStalled() {
+        if (!stalled) {
+            stalled = true
+            onStalled()
+        }
+    }
+
+    private suspend fun transitionToResumed() {
+        if (stalled) {
+            stalled = false
+            onResumed()
+        }
     }
 }
 

@@ -77,6 +77,21 @@ class OperationNotificationController(
         notificationManager.cancel(operation.notificationId)
     }
 
+    fun notifyFailure(failureSummary: String) {
+        require(failureSummary.isNotBlank()) { "Failure summary must not be blank." }
+        val builder =
+            NotificationCompat
+                .Builder(applicationContext, NotificationConstants.CHANNEL_NORMAL_ID)
+                .setSmallIcon(R.drawable.ic_folder_lock_open_white_36dp)
+                .setContentTitle(applicationContext.getString(R.string.operation_unsuccesful))
+                .setContentText(failureSummary)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(failureSummary))
+                .setContentIntent(contentPendingIntent("failure"))
+                .setAutoCancel(true)
+        NotificationConstants.setMetadata(applicationContext, builder, NotificationConstants.TYPE_NORMAL)
+        notificationManager.notify(operation.notificationId, builder.build())
+    }
+
     private fun buildNotification(): android.app.Notification {
         val smallView = RemoteViews(applicationContext.packageName, R.layout.notification_service_small)
         val bigView = RemoteViews(applicationContext.packageName, R.layout.notification_service_big)
@@ -110,17 +125,7 @@ class OperationNotificationController(
             indeterminate,
         )
 
-        val notificationIntent =
-            Intent(applicationContext, MainActivity::class.java)
-                .putExtra(MainActivity.KEY_INTENT_PROCESS_VIEWER, true)
-                .setData(operationUri("view"))
-        val contentIntent =
-            PendingIntent.getActivity(
-                applicationContext,
-                operation.notificationId,
-                notificationIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+        val contentIntent = contentPendingIntent("view")
         val cancelIntent =
             Intent(applicationContext, OperationCancellationReceiver::class.java)
                 .setAction(OperationCancellationReceiver.ACTION_CANCEL_OPERATION)
@@ -154,6 +159,20 @@ class OperationNotificationController(
         return builder.build()
     }
 
+    private fun contentPendingIntent(action: String): PendingIntent {
+        val intent =
+            Intent(applicationContext, MainActivity::class.java)
+                .putExtra(MainActivity.KEY_INTENT_PROCESS_VIEWER, true)
+                .putExtra(EXTRA_OPERATION_ID, operation.operationId)
+                .setData(operationUri(action))
+        return PendingIntent.getActivity(
+            applicationContext,
+            operation.notificationId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     private fun formatProgress(): String {
         val completed = Formatter.formatFileSize(applicationContext, progress.bytesCompleted)
         val total =
@@ -184,4 +203,8 @@ class OperationNotificationController(
             OperationType.EXTRACT -> R.string.extracting
             OperationType.ZIP -> R.string.compressing
         }
+
+    companion object {
+        const val EXTRA_OPERATION_ID = "com.amaze.filemanager.extra.OPERATION_ID"
+    }
 }

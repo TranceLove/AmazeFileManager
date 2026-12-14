@@ -75,8 +75,12 @@ abstract class AbstractCommonsArchiveExtractor(
                     if (!listener.isCancelled) {
                         listener.onUpdate(entry.name)
                         // TAR is sequential, you need to walk all the way to the file you want
-                        while (entry.hashCode() != inputStream.nextEntry.hashCode()) {}
-                        extractEntry(context, inputStream, entry, outputPath)
+                        while (entry.hashCode() != inputStream.nextEntry.hashCode()) {
+                            if (listener.isCancelled) break
+                        }
+                        if (!listener.isCancelled) {
+                            extractEntry(context, inputStream, entry, outputPath)
+                        }
                     }
                 }
                 inputStream.close()
@@ -110,6 +114,7 @@ abstract class AbstractCommonsArchiveExtractor(
                 var len: Int
                 val buf = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
                 while (inputStream.read(buf).also { len = it } != -1) {
+                    if (listener.isCancelled) break
                     write(buf, 0, len)
                     updatePosition.updatePosition(len.toLong())
                 }

@@ -22,15 +22,19 @@ package com.amaze.filemanager.asynchronous.work
 
 import android.content.Context
 import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
+import com.amaze.filemanager.R
 import com.amaze.filemanager.database.models.operations.OperationEntity
 import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.database.models.operations.OperationType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -55,6 +59,27 @@ class OperationNotificationControllerTest {
             first.notification.actions[0].actionIntent,
             second.notification.actions[0].actionIntent,
         )
+    }
+
+    @Test
+    fun failureNotificationShowsSummaryAndUsesOperationNotificationId() {
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        val operation = operation("failed-operation", 1_000)
+        val summary = "Unable to write the archive."
+
+        OperationNotificationController(context, operation).notifyFailure(summary)
+
+        val posted = shadowOf(manager).activeNotifications.single()
+        assertEquals(1_000, posted.id)
+        assertEquals(
+            context.getString(R.string.operation_unsuccesful),
+            posted.notification.extras.getCharSequence(NotificationCompat.EXTRA_TITLE),
+        )
+        assertEquals(
+            summary,
+            posted.notification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT),
+        )
+        assertTrue(posted.notification.flags and android.app.Notification.FLAG_AUTO_CANCEL != 0)
     }
 
     private fun operation(

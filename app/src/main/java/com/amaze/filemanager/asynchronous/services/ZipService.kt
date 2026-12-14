@@ -30,7 +30,6 @@ import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build.VERSION.SDK_INT
-import android.os.Build.VERSION_CODES.O
 import android.os.Build.VERSION_CODES.Q
 import android.os.Build.VERSION_CODES.TIRAMISU
 import android.os.IBinder
@@ -44,10 +43,14 @@ import androidx.preference.PreferenceManager
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
+import com.amaze.filemanager.asynchronous.work.OperationCancellationChecker
+import com.amaze.filemanager.asynchronous.work.OperationProgress
+import com.amaze.filemanager.asynchronous.work.OperationProgressReporter
+import com.amaze.filemanager.asynchronous.work.ZipOperationRunner
+import com.amaze.filemanager.database.models.operations.ZipRequest
 import com.amaze.filemanager.filesystem.FileUtil
 import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.filesystem.files.FileUtils
-import com.amaze.filemanager.filesystem.files.GenericCopyUtil
 import com.amaze.filemanager.ui.activities.MainActivity
 import com.amaze.filemanager.ui.notifications.NotificationConstants
 import com.amaze.filemanager.utils.DatapointParcelable
@@ -60,20 +63,12 @@ import io.reactivex.android.schedulers.AndroidSchedulers
 import io.reactivex.disposables.CompositeDisposable
 import io.reactivex.disposables.Disposable
 import io.reactivex.schedulers.Schedulers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
-import java.io.OutputStream
-import java.nio.file.Files
-import java.nio.file.Paths
-import java.nio.file.attribute.BasicFileAttributes
-import java.util.zip.ZipEntry
-import java.util.zip.ZipException
-import java.util.zip.ZipOutputStream
 
 @Suppress("TooManyFunctions") // Hack.
 class ZipService : AbstractProgressiveService() {
@@ -219,7 +214,6 @@ class ZipService : AbstractProgressiveService() {
         private val baseFiles: ArrayList<HybridFileParcelable>,
         private val zipPath: String,
     ) {
-        private lateinit var zos: ZipOutputStream
         private lateinit var watcherUtil: ServiceWatcherUtil
 
         /**
@@ -263,7 +257,14 @@ class ZipService : AbstractProgressiveService() {
                         zipService.sendBroadcast(intent)
                         zipService.stopSelf()
                     },
-                    { log.error(it.message ?: "ZipService.CompressAsyncTask.compress failed") },
+                    { error ->
+                        watcherUtil.stopWatch()
+                        if (error !is CancellationException) {
+                            log.error(error.message ?: "ZipService.CompressAsyncTask.compress failed", error)
+                        }
+                        mNotifyManager.cancel(NotificationConstants.ZIP_ID)
+                        zipService.stopSelf()
+                    },
                 )
         }
 
@@ -285,88 +286,53 @@ class ZipService : AbstractProgressiveService() {
             baseFiles: ArrayList<File>,
             zipPath: String,
         ) {
-            val out: OutputStream?
             val zipDirectory = File(zipPath)
             watcherUtil = ServiceWatcherUtil(progressHandler)
             watcherUtil.watch(this@ZipService)
-            try {
-                out = FileUtil.getOutputStream(zipDirectory, context)
-                zos = ZipOutputStream(BufferedOutputStream(out))
-                for ((fileProgress, file) in baseFiles.withIndex()) {
-                    if (emitter.isDisposed) return
-                    progressHandler.fileName = file.name
-                    progressHandler.sourceFilesProcessed = fileProgress + 1
-                    compressFile(file, "")
-                }
-            } catch (e: IOException) {
-                log.warn("failed to zip file", e)
-            } finally {
-                try {
-                    zos.flush()
-                    zos.close()
-                    context.sendBroadcast(
-                        Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE)
-                            .setData(Uri.fromFile(zipDirectory)),
-                    )
-                } catch (e: IOException) {
-                    log.warn("failed to close zip streams", e)
-                }
-            }
-        }
+            val reporter =
+                object : OperationProgressReporter {
+                    override suspend fun report(
+                        progress: OperationProgress,
+                        finalUpdate: Boolean,
+                    ) {
+                        progress.currentItem?.let { progressHandler.fileName = it }
+                        progressHandler.sourceFilesProcessed = progress.itemsCompleted.toInt()
+                        ServiceWatcherUtil.position = progress.bytesCompleted
+                    }
 
-        @Throws(IOException::class, NullPointerException::class, ZipException::class)
-        private fun compressFile(
-            file: File,
-            path: String,
-        ) {
-            if (progressHandler.cancelled) return
-            if (!file.isDirectory) {
-                zos.putNextEntry(createZipEntry(file, path))
-                val buf = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
-                var len: Int
-                BufferedInputStream(FileInputStream(file)).use { bufferedInputStream ->
-                    while (bufferedInputStream.read(buf).also { len = it } > 0) {
-                        if (!progressHandler.cancelled) {
-                            zos.write(buf, 0, len)
-                            ServiceWatcherUtil.position += len.toLong()
-                        } else {
-                            break
+                    override suspend fun markStalled() = Unit
+
+                    override suspend fun markResumed() = Unit
+
+                    override fun stopMonitoring() = Unit
+                }
+            val cancellationChecker =
+                object : OperationCancellationChecker {
+                    override suspend fun isCancellationRequested(): Boolean = progressHandler.cancelled || emitter.isDisposed
+
+                    override suspend fun throwIfCancellationRequested() {
+                        if (isCancellationRequested()) {
+                            throw CancellationException("ZIP operation was cancelled.")
                         }
                     }
                 }
-                return
+            val zipRequest = ZipRequest(baseFiles.map { it.getPath() }, zipPath)
+            val runner =
+                ZipOperationRunner(
+                    openOutputStream = { outputFile -> FileUtil.getOutputStream(outputFile, context) },
+                    progressReporter = reporter,
+                    cancellationChecker = cancellationChecker,
+                    bytesTotal = progressHandler.totalSize,
+                )
+            runBlocking {
+                runner.run(zipRequest, zipDirectory)
             }
-            file.listFiles()?.forEach {
-                compressFile(it, "${createZipEntryPrefixWith(path)}${file.name}")
-            }
+            context.sendBroadcast(
+                Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE)
+                    .setData(Uri.fromFile(zipDirectory)),
+            )
         }
     }
-
-    private fun createZipEntryPrefixWith(path: String): String =
-        if (path.isEmpty()) {
-            path
-        } else {
-            "$path/"
-        }
-
-    private fun createZipEntry(
-        file: File,
-        path: String,
-    ): ZipEntry =
-        ZipEntry("${createZipEntryPrefixWith(path)}${file.name}").apply {
-            if (SDK_INT >= O) {
-                val attrs =
-                    Files.readAttributes(
-                        Paths.get(file.absolutePath),
-                        BasicFileAttributes::class.java,
-                    )
-                setCreationTime(attrs.creationTime())
-                    .setLastAccessTime(attrs.lastAccessTime())
-                    .lastModifiedTime = attrs.lastModifiedTime()
-            } else {
-                time = file.lastModified()
-            }
-        }
 
     /*
      * Class used for the client Binder. Because we know this service always runs in the same process

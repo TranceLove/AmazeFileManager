@@ -83,18 +83,21 @@ class SevenZipExtractor(
                 totalBytes += entry.size
             }
         }
+        if (arrayList.isEmpty()) throw EmptyArchiveNotice()
         listener.onStart(totalBytes, arrayList[0].name)
-        var entry: SevenZArchiveEntry?
-        while (sevenzFile.nextEntry.also { entry = it } != null) {
-            if (!arrayList.contains(entry)) {
-                continue
-            }
-            if (!listener.isCancelled) {
+        try {
+            var entry: SevenZArchiveEntry?
+            while (sevenzFile.nextEntry.also { entry = it } != null) {
+                if (listener.isCancelled) break
+                if (!arrayList.contains(entry)) {
+                    continue
+                }
                 listener.onUpdate(entry!!.name)
                 extractEntry(context, sevenzFile, entry!!, outputPath)
             }
+        } finally {
+            sevenzFile.close()
         }
-        sevenzFile.close()
         listener.onFinish()
     }
 
@@ -119,6 +122,7 @@ class SevenZipExtractor(
                 val content = ByteArray(GenericCopyUtil.DEFAULT_BUFFER_SIZE)
                 var progress: Long = 0
                 while (progress < entry.size) {
+                    if (listener.isCancelled) break
                     var length: Int
                     val bytesLeft = java.lang.Long.valueOf(entry.size - progress).toInt()
                     length =
