@@ -177,6 +177,63 @@ class OperationClaimIsolationTest {
         }
 
     @Test
+    fun restartedExactWorkersFailSafelyWithoutReplayingOperations(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val app = context.applicationContext as AppConfig
+            val repository = OperationRepository(app.operationDatabase)
+            val credentials = MemoryCredentialStore()
+            OperationCredentialStoreFactory.factory = { credentials }
+            val directory = File(context.cacheDir, "restart-isolation-${System.nanoTime()}").apply { mkdirs() }
+            val source = File(directory, "source.txt").apply { writeText("original") }
+            val output = File(directory, "output")
+            val sourceInfo =
+                OperationSource(source.path, OpenMode.FILE, source.name, source.length(), source.lastModified(), false)
+            val operationIds = mutableListOf<String>()
+            try {
+                for (workerClass in WORKER_CLASSES) {
+                    val operationId = UUID.randomUUID().toString()
+                    repository.createOperation(requestFor(workerClass, operationId, source, sourceInfo, output), source.name, operationId)
+                    operationIds.add(operationId)
+                    credentials.store(operationId, "secret".toCharArray())
+                    val work =
+                        OneTimeWorkRequest.Builder(workerClass)
+                            .setInputData(workDataOf("operation_id" to operationId))
+                            .build()
+                    assertTrue(repository.attachWorkId(operationId, work.id.toString()))
+                    assertTrue(repository.claimQueuedOperation(operationId, work.id.toString()))
+                    val manager = workManagerTestRule.workManager
+                    manager.enqueue(work).result.get()
+                    await().atMost(30, TimeUnit.SECONDS).until {
+                        manager.getWorkInfoById(work.id).get()?.state?.isFinished == true
+                    }
+
+                    val label = workerClass.simpleName
+                    assertEquals(label, WorkInfo.State.FAILED, manager.getWorkInfoById(work.id).get()?.state)
+                    val operation = requireNotNull(repository.getOperation(operationId))
+                    assertEquals(label, OperationState.FAILED, operation.state)
+                    assertTrue(label, operation.failureCode?.endsWith("interrupted") == true)
+                    if (workerClass == CopyWorker::class.java || workerClass == ZipWorker::class.java) {
+                        assertTrue(label, credentials.contains(operationId))
+                    } else {
+                        assertFalse(label, credentials.contains(operationId))
+                    }
+                    assertEquals(label, "original", source.readText())
+                    assertFalse(label, output.exists())
+                }
+            } finally {
+                operationIds.forEach { id ->
+                    credentials.delete(id)
+                    app.operationDatabase.openHelper.writableDatabase.execSQL(
+                        "DELETE FROM file_operations WHERE operation_id = ?",
+                        arrayOf(id),
+                    )
+                }
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
     fun workersCannotClaimOrFinishAnOperationOfAnotherType(): Unit =
         runBlocking {
             val app = workManagerTestRule.context.applicationContext as AppConfig

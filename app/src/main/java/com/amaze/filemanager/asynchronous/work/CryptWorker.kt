@@ -75,7 +75,12 @@ abstract class CryptWorker(
             log.error("Crypto work is missing its operation ID")
             return Result.failure()
         }
+        return OperationExecutionGuard.withOperation(operationId) {
+            runOperation(operationId)
+        }
+    }
 
+    private suspend fun runOperation(operationId: String): Result {
         var operation: OperationEntity? = null
         var request: OperationRequest? = null
         var controller: OperationNotificationController? = null
@@ -91,6 +96,39 @@ abstract class CryptWorker(
                 repository.getOperation(operationId)
                     ?: throw IllegalStateException("Crypto operation record is missing.")
             check(operation.type == operationType) { "Crypto operation type does not match its Worker." }
+            if (
+                operation.workId == id.toString() &&
+                operation.state in setOf(OperationState.RUNNING, OperationState.PAUSED_OR_STALLED)
+            ) {
+                claimed = true
+                val summary = applicationContext.getString(R.string.operation_interrupted)
+                val controller = OperationNotificationController(applicationContext, operation)
+                withContext(NonCancellable) {
+                    if (operation.cancellationRequested) {
+                        repository.markCancelled(operationId)
+                        controller.cancelNotification()
+                    } else {
+                        repository.finishOperation(
+                            operationId,
+                            OperationState.FAILED,
+                            failureCode =
+                                if (operationType == OperationType.ENCRYPT) {
+                                    FAILURE_CODE_INTERRUPTED_ENCRYPT
+                                } else {
+                                    FAILURE_CODE_INTERRUPTED_DECRYPT
+                                },
+                            failureSummary = summary,
+                            failedItemsJson = gson.toJson(request?.sources().orEmpty()),
+                        )
+                        controller.notifyFailure(summary)
+                    }
+                }
+                return if (operation.cancellationRequested) {
+                    Result.failure()
+                } else {
+                    Result.failure(workDataOf(OUTPUT_FAILURE_CODE to FAILURE_CODE_INTERRUPTED))
+                }
+            }
             val acquired =
                 withContext(NonCancellable) {
                     repository.claimQueuedOperation(operationId, id.toString()).also { claimed = it }
@@ -292,6 +330,9 @@ abstract class CryptWorker(
         private const val FAILURE_CODE_CREDENTIAL = "credential_unavailable"
         private const val FAILURE_CODE_ENCRYPT = "encrypt_failed"
         private const val FAILURE_CODE_DECRYPT = "decrypt_failed"
+        private const val FAILURE_CODE_INTERRUPTED = "crypto_interrupted"
+        private const val FAILURE_CODE_INTERRUPTED_ENCRYPT = "encrypt_interrupted"
+        private const val FAILURE_CODE_INTERRUPTED_DECRYPT = "decrypt_interrupted"
         private val gson = com.google.gson.Gson()
         private val log = LoggerFactory.getLogger(CryptWorker::class.java)
     }

@@ -59,6 +59,8 @@ import android.text.format.Formatter;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -86,6 +88,8 @@ public class ProcessViewerFragment extends Fragment {
   private long lastSampledAt = Long.MIN_VALUE;
   private Disposable operationSubscription;
   private Disposable progressSubscription;
+  private List<OperationEntity> visibleOperations = new ArrayList<>();
+  private boolean updatingOperationSelector;
 
   @Override
   public View onCreateView(
@@ -177,6 +181,7 @@ public class ProcessViewerFragment extends Fragment {
   private void showPersistedOperation(
       OperationRepository repository, List<OperationEntity> operations) {
     if (binding == null) return;
+    updateOperationSelector(repository, operations);
 
     OperationEntity operation = findPersistedOperation(operations);
     if (operation == null) {
@@ -216,6 +221,64 @@ public class ProcessViewerFragment extends Fragment {
     }
 
     renderPersistedOperation();
+  }
+
+  private void updateOperationSelector(
+      OperationRepository repository, List<OperationEntity> operations) {
+    visibleOperations =
+        operations.stream()
+            .filter(operation -> isWorkManagerOperation(operation.getType()))
+            .sorted(
+                (first, second) -> {
+                  boolean firstActive = !first.getState().isTerminal();
+                  boolean secondActive = !second.getState().isTerminal();
+                  if (firstActive != secondActive) return firstActive ? -1 : 1;
+                  return Long.compare(second.getCreatedAt(), first.getCreatedAt());
+                })
+            .collect(java.util.stream.Collectors.toList());
+
+    List<String> labels = new ArrayList<>();
+    for (OperationEntity operation : visibleOperations) {
+      String label = operation.getDisplayName();
+      if (!operation.getState().isTerminal()) {
+        label += " - " + getResources().getString(operationTitle(operation.getType()));
+      }
+      labels.add(label);
+    }
+
+    updatingOperationSelector = true;
+    ArrayAdapter<String> adapter =
+        new ArrayAdapter<>(requireContext(), android.R.layout.simple_spinner_item, labels);
+    adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+    binding.operationSelector.setAdapter(adapter);
+    for (int index = 0; index < visibleOperations.size(); index++) {
+      OperationEntity operation = visibleOperations.get(index);
+      if (operation.getOperationId().equals(displayedOperationId)
+          || operation.getOperationId().equals(requestedOperationId)) {
+        binding.operationSelector.setSelection(index);
+        break;
+      }
+    }
+    updatingOperationSelector = false;
+
+    binding.operationSelector.setOnItemSelectedListener(
+        new AdapterView.OnItemSelectedListener() {
+          @Override
+          public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+            if (updatingOperationSelector || position >= visibleOperations.size()) return;
+            OperationEntity selected = visibleOperations.get(position);
+            if (selected.getOperationId().equals(displayedOperationId)
+                && requestedOperationId == null) {
+              return;
+            }
+            requestedOperationId = selected.getOperationId();
+            displayedOperationId = null;
+            showPersistedOperation(repository, visibleOperations);
+          }
+
+          @Override
+          public void onNothingSelected(AdapterView<?> parent) {}
+        });
   }
 
   @Nullable

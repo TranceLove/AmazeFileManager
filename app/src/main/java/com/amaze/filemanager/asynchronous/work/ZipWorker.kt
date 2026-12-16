@@ -26,6 +26,7 @@ import android.os.SystemClock
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.operations.OperationState
@@ -63,7 +64,12 @@ class ZipWorker(
             log.error("ZIP work is missing its operation ID")
             return Result.failure()
         }
+        return OperationExecutionGuard.withOperation(operationId) {
+            runOperation(operationId)
+        }
+    }
 
+    private suspend fun runOperation(operationId: String): Result {
         var notificationController: OperationNotificationController? = null
         var progressReporter: WorkerOperationProgressReporter? = null
         var claimed = false
@@ -72,6 +78,27 @@ class ZipWorker(
                 repository.getOperation(operationId)
                     ?: throw IllegalStateException("ZIP operation record is missing.")
             check(operation.type == OperationType.ZIP) { "Operation is not a ZIP operation." }
+            if (
+                operation.workId == id.toString() &&
+                operation.state in setOf(OperationState.RUNNING, OperationState.PAUSED_OR_STALLED)
+            ) {
+                val controller = OperationNotificationController(applicationContext, operation)
+                notificationController = controller
+                if (operation.cancellationRequested) {
+                    repository.markCancelled(operationId)
+                    controller.cancelNotification()
+                    return Result.failure()
+                }
+                val summary = applicationContext.getString(R.string.operation_interrupted)
+                repository.finishOperation(
+                    operationId,
+                    OperationState.FAILED,
+                    failureCode = FAILURE_CODE_INTERRUPTED,
+                    failureSummary = summary,
+                )
+                controller.notifyFailure(summary)
+                return Result.failure(workDataOf(OUTPUT_FAILURE_CODE to FAILURE_CODE_INTERRUPTED))
+            }
             val acquired =
                 withContext(NonCancellable) {
                     repository.claimQueuedOperation(operationId, id.toString()).also { claimed = it }
@@ -215,6 +242,7 @@ class ZipWorker(
         const val INPUT_OPERATION_ID = "operation_id"
         const val OUTPUT_FAILURE_CODE = "failure_code"
         private const val FAILURE_CODE_ZIP = "zip_failed"
+        private const val FAILURE_CODE_INTERRUPTED = "zip_interrupted"
         private const val CANCELLATION_POLL_MILLIS = 250L
 
         private val log = LoggerFactory.getLogger(ZipWorker::class.java)

@@ -60,7 +60,12 @@ class CopyWorker(
             log.error("Copy work is missing its operation ID")
             return Result.failure()
         }
+        return OperationExecutionGuard.withOperation(operationId) {
+            runOperation(operationId)
+        }
+    }
 
+    private suspend fun runOperation(operationId: String): Result {
         var notificationController: OperationNotificationController? = null
         var progressReporter: WorkerOperationProgressReporter? = null
         var request: CopyRequest? = null
@@ -71,6 +76,30 @@ class CopyWorker(
                     ?: throw IllegalStateException("Copy operation record is missing.")
             check(operation.type == OperationType.COPY || operation.type == OperationType.MOVE) {
                 "Operation is not a copy or move."
+            }
+            if (
+                operation.workId == id.toString() &&
+                operation.state in setOf(OperationState.RUNNING, OperationState.PAUSED_OR_STALLED)
+            ) {
+                val controller = OperationNotificationController(applicationContext, operation)
+                notificationController = controller
+                val interrupted =
+                    if (operation.cancellationRequested) {
+                        repository.markCancelled(operationId)
+                        controller.cancelNotification()
+                        Result.failure()
+                    } else {
+                        val summary = applicationContext.getString(R.string.operation_interrupted)
+                        repository.finishOperation(
+                            operationId,
+                            OperationState.FAILED,
+                            failureCode = FAILURE_CODE_INTERRUPTED,
+                            failureSummary = summary,
+                        )
+                        controller.notifyFailure(summary)
+                        Result.failure(workDataOf(OUTPUT_FAILURE_CODE to FAILURE_CODE_INTERRUPTED))
+                    }
+                return interrupted
             }
             val acquired =
                 withContext(NonCancellable) {
@@ -250,6 +279,7 @@ class CopyWorker(
         const val INPUT_OPERATION_ID = "operation_id"
         const val OUTPUT_FAILURE_CODE = "failure_code"
         private const val FAILURE_CODE_COPY = "copy_failed"
+        private const val FAILURE_CODE_INTERRUPTED = "copy_interrupted"
         private val gson = com.google.gson.Gson()
         private val log = LoggerFactory.getLogger(CopyWorker::class.java)
     }

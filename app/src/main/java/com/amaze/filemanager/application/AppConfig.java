@@ -34,6 +34,7 @@ import org.slf4j.LoggerFactory;
 
 import com.amaze.filemanager.BuildConfig;
 import com.amaze.filemanager.R;
+import com.amaze.filemanager.asynchronous.work.OperationReconciler;
 import com.amaze.filemanager.crashreport.ErrorActivity;
 import com.amaze.filemanager.database.ExplorerDatabase;
 import com.amaze.filemanager.database.OperationDatabase;
@@ -85,6 +86,7 @@ public class AppConfig extends GlideApplication {
 
   private ExplorerDatabase explorerDatabase;
   private OperationDatabase operationDatabase;
+  private OperationReconciler operationReconciler;
 
   private TrashBinConfig trashBinConfig;
   private TrashBin trashBin;
@@ -109,6 +111,8 @@ public class AppConfig extends GlideApplication {
     CustomSshJConfig.init();
     explorerDatabase = ExplorerDatabase.initialize(this);
     operationDatabase = OperationDatabase.initialize(this);
+    operationReconciler = new OperationReconciler(this);
+    operationReconciler.start();
     utilitiesDatabase = UtilitiesDatabase.initialize(this);
 
     utilsProvider = new UtilitiesProvider(this);
