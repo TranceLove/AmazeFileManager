@@ -74,10 +74,10 @@ class ExtractWorker(
             if (operation.state.isTerminal) return Result.failure()
             val acquired =
                 withContext(NonCancellable) {
-                    repository.claimQueuedOperation(operationId).also { claimed = it }
+                    repository.claimQueuedOperation(operationId, id.toString()).also { claimed = it }
                 }
             check(acquired) {
-                "Extraction operation is no longer queued."
+                "Extraction operation could not be claimed by this work."
             }
             currentCoroutineContext().ensureActive()
             request =

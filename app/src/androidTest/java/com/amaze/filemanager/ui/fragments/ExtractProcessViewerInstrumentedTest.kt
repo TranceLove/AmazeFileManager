@@ -60,7 +60,9 @@ class ExtractProcessViewerInstrumentedTest {
                     "archive.zip",
                 )
             try {
-                assertTrue(repository.claimQueuedOperation(operationId))
+                val workId = java.util.UUID.randomUUID().toString()
+                assertTrue(repository.attachWorkId(operationId, workId))
+                assertTrue(repository.claimQueuedOperation(operationId, workId))
                 val intent =
                     Intent(app, MainActivity::class.java)
                         .putExtra(MainActivity.KEY_INTENT_PROCESS_VIEWER, true)
@@ -108,8 +110,12 @@ class ExtractProcessViewerInstrumentedTest {
                     "other.zip",
                 )
             try {
-                assertTrue(repository.claimQueuedOperation(operationId))
-                assertTrue(repository.claimQueuedOperation(unrelatedOperationId))
+                val workId = java.util.UUID.randomUUID().toString()
+                val unrelatedWorkId = java.util.UUID.randomUUID().toString()
+                assertTrue(repository.attachWorkId(operationId, workId))
+                assertTrue(repository.attachWorkId(unrelatedOperationId, unrelatedWorkId))
+                assertTrue(repository.claimQueuedOperation(operationId, workId))
+                assertTrue(repository.claimQueuedOperation(unrelatedOperationId, unrelatedWorkId))
                 val intent =
                     Intent(app, MainActivity::class.java)
                         .putExtra(MainActivity.KEY_INTENT_PROCESS_VIEWER, true)

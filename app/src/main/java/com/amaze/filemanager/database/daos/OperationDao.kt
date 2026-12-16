@@ -102,11 +102,12 @@ interface OperationDao {
         """
         UPDATE file_operations
         SET state = 'RUNNING', started_at = COALESCE(started_at, :now), updated_at = :now
-        WHERE operation_id = :operationId AND state = 'QUEUED'
+        WHERE operation_id = :operationId AND work_id = :workId AND state = 'QUEUED'
         """,
     )
     fun claimQueuedOperation(
         operationId: String,
+        workId: String,
         now: Long,
     ): Int
 

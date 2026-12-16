@@ -161,17 +161,21 @@ class OperationRepositoryTest {
                     ZipRequest(listOf("/source"), "/target/archive.zip"),
                     "archive.zip",
                 )
+            val workId = java.util.UUID.randomUUID().toString()
+            assertFalse(repository.claimQueuedOperation(operationId, workId))
+            assertTrue(repository.attachWorkId(operationId, workId))
+            assertFalse(repository.claimQueuedOperation(operationId, java.util.UUID.randomUUID().toString()))
 
             val claimResults =
                 coroutineScope {
                     (1..12)
-                        .map { async { repository.claimQueuedOperation(operationId) } }
+                        .map { async { repository.claimQueuedOperation(operationId, workId) } }
                         .awaitAll()
                 }
 
             assertEquals(1, claimResults.count { it })
             assertTrue(repository.finishOperation(operationId, OperationState.SUCCEEDED))
-            assertFalse(repository.claimQueuedOperation(operationId))
+            assertFalse(repository.claimQueuedOperation(operationId, workId))
         }
 
     @Test
@@ -183,12 +187,14 @@ class OperationRepositoryTest {
                     "archive.zip",
                 )
 
+            val workId = java.util.UUID.randomUUID().toString()
+            assertTrue(repository.attachWorkId(operationId, workId))
             assertTrue(repository.requestCancellation(operationId))
             val operation = database.operationDao().getOperation(operationId)
             assertEquals(OperationState.CANCELLED, operation?.state)
             assertEquals(true, operation?.cancellationRequested)
             assertEquals(1_000L, operation?.finishedAt)
-            assertFalse(repository.claimQueuedOperation(operationId))
+            assertFalse(repository.claimQueuedOperation(operationId, workId))
         }
 
     @Test
@@ -216,7 +222,9 @@ class OperationRepositoryTest {
             assertFalse(repository.requestExtractCacheCleanup(operationId))
             assertTrue((repository.loadRequest(retryId) as ExtractRequest).deleteArchiveAfterCompletion)
 
-            assertTrue(repository.claimQueuedOperation(retryId))
+            val workId = java.util.UUID.randomUUID().toString()
+            assertTrue(repository.attachWorkId(retryId, workId))
+            assertTrue(repository.claimQueuedOperation(retryId, workId))
             assertTrue(repository.finishOperation(retryId, OperationState.SUCCEEDED))
             assertTrue(repository.requestExtractCacheCleanup(operationId))
         }
@@ -229,7 +237,9 @@ class OperationRepositoryTest {
                     ZipRequest(listOf("/source"), "/target/archive.zip"),
                     "archive.zip",
                 )
-            assertTrue(repository.claimQueuedOperation(operationId))
+            val workId = java.util.UUID.randomUUID().toString()
+            assertTrue(repository.attachWorkId(operationId, workId))
+            assertTrue(repository.claimQueuedOperation(operationId, workId))
             repeat(350) { index ->
                 assertTrue(
                     repository.recordProgress(

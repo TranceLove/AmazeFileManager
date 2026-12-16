@@ -74,10 +74,10 @@ class CopyWorker(
             }
             val acquired =
                 withContext(NonCancellable) {
-                    repository.claimQueuedOperation(operationId).also { claimed = it }
+                    repository.claimQueuedOperation(operationId, id.toString()).also { claimed = it }
                 }
             if (!acquired) {
-                log.warn("Copy operation {} is no longer queued", operationId)
+                log.warn("Copy operation {} could not be claimed by this work", operationId)
                 return Result.failure()
             }
             currentCoroutineContext().ensureActive()

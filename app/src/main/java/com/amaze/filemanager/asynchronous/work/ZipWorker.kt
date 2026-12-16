@@ -74,10 +74,10 @@ class ZipWorker(
             check(operation.type == OperationType.ZIP) { "Operation is not a ZIP operation." }
             val acquired =
                 withContext(NonCancellable) {
-                    repository.claimQueuedOperation(operationId).also { claimed = it }
+                    repository.claimQueuedOperation(operationId, id.toString()).also { claimed = it }
                 }
             if (!acquired) {
-                log.warn("ZIP operation {} is no longer queued", operationId)
+                log.warn("ZIP operation {} could not be claimed by this work", operationId)
                 return Result.failure()
             }
             currentCoroutineContext().ensureActive()

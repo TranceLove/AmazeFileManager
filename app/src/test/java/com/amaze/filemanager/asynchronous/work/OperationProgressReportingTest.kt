@@ -29,13 +29,11 @@ import com.amaze.filemanager.database.OperationDatabase
 import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.database.models.operations.ZipRequest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -150,10 +148,9 @@ class OperationProgressReportingTest {
             }
         }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun watchdogMarksOperationStalledAndResumesWhenProgressReturns() =
-        runTest {
+        runBlocking {
             val operationId = createRunningOperation()
             val notificationUpdater = RecordingNotificationUpdater()
             var elapsed = 0L
@@ -165,7 +162,7 @@ class OperationProgressReportingTest {
                     notificationUpdater = notificationUpdater,
                     elapsedRealtime = { elapsed },
                     wallClockMillis = { 10_000L + elapsed },
-                    watchdogScope = backgroundScope,
+                    watchdogScope = CoroutineScope(currentCoroutineContext()),
                     stallTimeoutMillis = 300L,
                     watchdogPollMillis = 100L,
                 )
@@ -181,8 +178,7 @@ class OperationProgressReportingTest {
                     ),
                 )
                 elapsed = 300L
-                advanceTimeBy(300L)
-                runCurrent()
+                withTimeout(5_000L) { notificationUpdater.stalled.await() }
 
                 assertEquals(
                     OperationState.PAUSED_OR_STALLED,
@@ -241,12 +237,15 @@ class OperationProgressReportingTest {
                 ZipRequest(listOf("/source"), "/target/archive.zip"),
                 "archive.zip",
             )
-        assertTrue(repository.claimQueuedOperation(operationId))
+        val workId = java.util.UUID.randomUUID().toString()
+        assertTrue(repository.attachWorkId(operationId, workId))
+        assertTrue(repository.claimQueuedOperation(operationId, workId))
         return operationId
     }
 
     private class RecordingNotificationUpdater : OperationNotificationUpdater {
         val progress = mutableListOf<OperationProgress>()
+        val stalled = CompletableDeferred<Unit>()
         var stalledCount = 0
         var resumedCount = 0
 
@@ -256,6 +255,7 @@ class OperationProgressReportingTest {
 
         override suspend fun markStalled() {
             stalledCount++
+            stalled.complete(Unit)
         }
 
         override suspend fun markResumed() {

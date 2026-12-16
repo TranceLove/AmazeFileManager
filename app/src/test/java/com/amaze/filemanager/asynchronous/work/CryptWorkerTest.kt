@@ -352,15 +352,23 @@ class CryptWorkerTest {
             directory.deleteRecursively()
         }
 
-    private fun buildEncryptWorker(operationId: String): EncryptWorker =
-        TestListenableWorkerBuilder<EncryptWorker>(context)
-            .setInputData(workDataOf(CryptWorker.INPUT_OPERATION_ID to operationId))
-            .build()
+    private suspend fun buildEncryptWorker(operationId: String): EncryptWorker {
+        val worker =
+            TestListenableWorkerBuilder<EncryptWorker>(context)
+                .setInputData(workDataOf(CryptWorker.INPUT_OPERATION_ID to operationId))
+                .build()
+        assertTrue(repository.attachWorkId(operationId, worker.id.toString()))
+        return worker
+    }
 
-    private fun buildDecryptWorker(operationId: String): DecryptWorker =
-        TestListenableWorkerBuilder<DecryptWorker>(context)
-            .setInputData(workDataOf(CryptWorker.INPUT_OPERATION_ID to operationId))
-            .build()
+    private suspend fun buildDecryptWorker(operationId: String): DecryptWorker {
+        val worker =
+            TestListenableWorkerBuilder<DecryptWorker>(context)
+                .setInputData(workDataOf(CryptWorker.INPUT_OPERATION_ID to operationId))
+                .build()
+        assertTrue(repository.attachWorkId(operationId, worker.id.toString()))
+        return worker
+    }
 
     private fun encryptRequest(
         source: File,

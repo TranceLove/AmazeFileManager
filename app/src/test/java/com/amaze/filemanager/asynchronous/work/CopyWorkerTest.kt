@@ -156,10 +156,14 @@ class CopyWorkerTest {
             }
         }
 
-    private fun buildWorker(operationId: String): CopyWorker =
-        TestListenableWorkerBuilder<CopyWorker>(context)
-            .setInputData(workDataOf(CopyWorker.INPUT_OPERATION_ID to operationId))
-            .build()
+    private suspend fun buildWorker(operationId: String): CopyWorker {
+        val worker =
+            TestListenableWorkerBuilder<CopyWorker>(context)
+                .setInputData(workDataOf(CopyWorker.INPUT_OPERATION_ID to operationId))
+                .build()
+        assertTrue(repository.attachWorkId(operationId, worker.id.toString()))
+        return worker
+    }
 
     private fun copyRequest(
         source: File,

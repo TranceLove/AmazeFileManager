@@ -93,10 +93,10 @@ abstract class CryptWorker(
             check(operation.type == operationType) { "Crypto operation type does not match its Worker." }
             val acquired =
                 withContext(NonCancellable) {
-                    repository.claimQueuedOperation(operationId).also { claimed = it }
+                    repository.claimQueuedOperation(operationId, id.toString()).also { claimed = it }
                 }
             if (!acquired) {
-                log.warn("Crypto operation {} is no longer queued", operationId)
+                log.warn("Crypto operation {} could not be claimed by this work", operationId)
                 return Result.failure()
             }
             currentCoroutineContext().ensureActive()

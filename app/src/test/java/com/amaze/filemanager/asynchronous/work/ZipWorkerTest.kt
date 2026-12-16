@@ -118,9 +118,10 @@ class ZipWorkerTest {
                         ZipRequest(listOf(source.absolutePath), output.absolutePath),
                         output.name,
                     )
+                val worker = buildWorker(operationId)
                 assertTrue(repository.requestCancellation(operationId))
 
-                val result = buildWorker(operationId).doWork()
+                val result = worker.doWork()
 
                 assertTrue(result is ListenableWorker.Result.Failure)
                 assertEquals(OperationState.CANCELLED, repository.getOperation(operationId)?.state)
@@ -130,8 +131,12 @@ class ZipWorkerTest {
             }
         }
 
-    private fun buildWorker(operationId: String): ZipWorker =
-        TestListenableWorkerBuilder<ZipWorker>(context)
-            .setInputData(workDataOf(ZipWorker.INPUT_OPERATION_ID to operationId))
-            .build()
+    private suspend fun buildWorker(operationId: String): ZipWorker {
+        val worker =
+            TestListenableWorkerBuilder<ZipWorker>(context)
+                .setInputData(workDataOf(ZipWorker.INPUT_OPERATION_ID to operationId))
+                .build()
+        assertTrue(repository.attachWorkId(operationId, worker.id.toString()))
+        return worker
+    }
 }

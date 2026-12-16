@@ -211,9 +211,12 @@ class OperationRepository(
             operationDao.attachWorkId(operationId, workId, now()) == 1
         }
 
-    suspend fun claimQueuedOperation(operationId: String): Boolean =
+    suspend fun claimQueuedOperation(
+        operationId: String,
+        workId: String,
+    ): Boolean =
         withContext(Dispatchers.IO) {
-            operationDao.claimQueuedOperation(operationId, now()) == 1
+            operationDao.claimQueuedOperation(operationId, workId, now()) == 1
         }
 
     suspend fun recordProgress(

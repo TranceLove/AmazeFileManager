@@ -87,7 +87,9 @@ class OperationClaimIsolationTest {
                         repository.createOperation(request, source.name, operationId)
                         operationIds.add(operationId)
                         credentials.store(operationId, "secret".toCharArray())
-                        assertTrue(repository.claimQueuedOperation(operationId))
+                        val ownerWorkId = UUID.randomUUID().toString()
+                        assertTrue(repository.attachWorkId(operationId, ownerWorkId))
+                        assertTrue(repository.claimQueuedOperation(operationId, ownerWorkId))
                         if (cancelRequested) assertTrue(repository.requestCancellation(operationId))
 
                         val work =
@@ -123,25 +125,78 @@ class OperationClaimIsolationTest {
         }
 
     @Test
+    fun duplicateWorkersCannotClaimQueuedOperationsAssignedToAnotherWorkId(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val app = context.applicationContext as AppConfig
+            val repository = OperationRepository(app.operationDatabase)
+            val credentials = MemoryCredentialStore()
+            OperationCredentialStoreFactory.factory = { credentials }
+            val directory = File(context.cacheDir, "queued-claim-${System.nanoTime()}").apply { mkdirs() }
+            val source = File(directory, "source.txt").apply { writeText("original") }
+            val output = File(directory, "output")
+            val sourceInfo =
+                OperationSource(source.path, OpenMode.FILE, source.name, source.length(), source.lastModified(), false)
+            val operationIds = mutableListOf<String>()
+            try {
+                for (workerClass in WORKER_CLASSES) {
+                    val operationId = UUID.randomUUID().toString()
+                    repository.createOperation(requestFor(workerClass, operationId, source, sourceInfo, output), source.name, operationId)
+                    operationIds.add(operationId)
+                    credentials.store(operationId, "secret".toCharArray())
+                    val ownerWorkId = UUID.randomUUID().toString()
+                    assertTrue(repository.attachWorkId(operationId, ownerWorkId))
+                    val duplicate =
+                        OneTimeWorkRequest.Builder(workerClass)
+                            .setInputData(workDataOf("operation_id" to operationId))
+                            .build()
+                    val manager = workManagerTestRule.workManager
+                    manager.enqueue(duplicate).result.get()
+                    await().atMost(30, TimeUnit.SECONDS).until {
+                        manager.getWorkInfoById(duplicate.id).get()?.state?.isFinished == true
+                    }
+
+                    val label = workerClass.simpleName
+                    assertEquals(label, WorkInfo.State.FAILED, manager.getWorkInfoById(duplicate.id).get()?.state)
+                    assertEquals(label, OperationState.QUEUED, repository.getOperation(operationId)?.state)
+                    assertTrue(label, credentials.contains(operationId))
+                    assertEquals(label, "original", source.readText())
+                    assertFalse(label, output.exists())
+                    assertTrue(label, repository.claimQueuedOperation(operationId, ownerWorkId))
+                }
+            } finally {
+                operationIds.forEach { id ->
+                    credentials.delete(id)
+                    app.operationDatabase.openHelper.writableDatabase.execSQL(
+                        "DELETE FROM file_operations WHERE operation_id = ?",
+                        arrayOf(id),
+                    )
+                }
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
     fun workersCannotClaimOrFinishAnOperationOfAnotherType(): Unit =
         runBlocking {
             val app = workManagerTestRule.context.applicationContext as AppConfig
             val repository = OperationRepository(app.operationDatabase)
             val credentials = MemoryCredentialStore()
             OperationCredentialStoreFactory.factory = { credentials }
-            val operationId =
-                repository.createOperation(
-                    ZipRequest(listOf("/test/source"), "/test/output.zip"),
-                    "output.zip",
-                )
-            try {
-                credentials.store(operationId, "secret".toCharArray())
-                val otherWorkers = listOf(CopyWorker::class.java, EncryptWorker::class.java, ExtractWorker::class.java)
-                for (workerClass in otherWorkers) {
+            val otherWorkers = listOf(CopyWorker::class.java, EncryptWorker::class.java, ExtractWorker::class.java)
+            for (workerClass in otherWorkers) {
+                val operationId =
+                    repository.createOperation(
+                        ZipRequest(listOf("/test/source"), "/test/output.zip"),
+                        "output.zip",
+                    )
+                try {
+                    credentials.store(operationId, "secret".toCharArray())
                     val work =
                         OneTimeWorkRequest.Builder(workerClass)
                             .setInputData(workDataOf("operation_id" to operationId))
                             .build()
+                    assertTrue(repository.attachWorkId(operationId, work.id.toString()))
                     val manager = workManagerTestRule.workManager
                     manager.enqueue(work).result.get()
                     await().atMost(30, TimeUnit.SECONDS).until {
@@ -150,13 +205,13 @@ class OperationClaimIsolationTest {
                     assertEquals(workerClass.simpleName, WorkInfo.State.FAILED, manager.getWorkInfoById(work.id).get()?.state)
                     assertEquals(workerClass.simpleName, OperationState.QUEUED, repository.getOperation(operationId)?.state)
                     assertTrue(workerClass.simpleName, credentials.contains(operationId))
+                } finally {
+                    credentials.delete(operationId)
+                    app.operationDatabase.openHelper.writableDatabase.execSQL(
+                        "DELETE FROM file_operations WHERE operation_id = ?",
+                        arrayOf(operationId),
+                    )
                 }
-            } finally {
-                credentials.delete(operationId)
-                app.operationDatabase.openHelper.writableDatabase.execSQL(
-                    "DELETE FROM file_operations WHERE operation_id = ?",
-                    arrayOf(operationId),
-                )
             }
         }
 
