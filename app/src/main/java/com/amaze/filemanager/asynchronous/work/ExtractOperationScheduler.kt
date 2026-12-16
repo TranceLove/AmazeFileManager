@@ -21,11 +21,9 @@
 package com.amaze.filemanager.asynchronous.work
 
 import android.content.Context
-import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.await
 import androidx.work.workDataOf
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationRepository
@@ -151,7 +149,7 @@ class ExtractOperationScheduler(
                 OperationRepository(app.operationDatabase),
                 OperationCredentialStoreFactory.create(applicationContext),
             ) { name, work ->
-                workManager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, work).await()
+                workManager.enqueueOperation(name, work)
             }
         }
 

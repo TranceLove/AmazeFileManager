@@ -282,6 +282,8 @@
     <string name="grantfailed">Permission not granted</string>
     <string name="grant_storage_permission">App needs storage permission to continue. Canceling this dialog will exit the app.</string>
     <string name="operation_unsuccesful">Operation Unsuccessful</string>
+    <string name="operation_interrupted">The operation was interrupted. Check the source and destination for partial results before retrying.</string>
+    <string name="operation_interrupted_credential_cleanup_failed">The operation was interrupted, and its saved password could not be removed. Check the source and destination for partial results before retrying.</string>
     <string name="creatingfile">Creating File</string>
     <string name="creatingfolder">Creating Folder</string>
     <string name="renaming">Renaming</string>

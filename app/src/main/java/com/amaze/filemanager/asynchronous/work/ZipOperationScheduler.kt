@@ -21,7 +21,6 @@
 package com.amaze.filemanager.asynchronous.work
 
 import android.content.Context
-import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -88,7 +87,7 @@ class ZipOperationScheduler(
                         ZipOperationScheduler(
                             OperationRepository(app.operationDatabase),
                             { name, workRequest ->
-                                workManager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, workRequest)
+                                workManager.enqueueOperation(name, workRequest)
                             },
                         )
                     scheduler.enqueueZip(request, displayName)

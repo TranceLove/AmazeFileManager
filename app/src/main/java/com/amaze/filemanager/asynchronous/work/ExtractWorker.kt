@@ -59,6 +59,13 @@ class ExtractWorker(
             log.error("Extraction work is missing its operation ID")
             return Result.failure()
         }
+        // WorkManager may start a replacement before the previous attempt finishes cleanup.
+        return OperationExecutionGuard.withOperation(operationId) {
+            runOperation(operationId)
+        }
+    }
+
+    private suspend fun runOperation(operationId: String): Result {
         var claimed = false
         var credential: CharArray? = null
         var controller: OperationNotificationController? = null
@@ -72,6 +79,14 @@ class ExtractWorker(
                     ?: throw IllegalStateException("Extraction operation record is missing.")
             check(operation.type == OperationType.EXTRACT) { "Operation is not an extraction." }
             if (operation.state.isTerminal) return Result.failure()
+            if (
+                operation.workId == id.toString() &&
+                operation.state in setOf(OperationState.RUNNING, OperationState.PAUSED_OR_STALLED)
+            ) {
+                claimed = true
+                controller = OperationNotificationController(applicationContext, operation)
+                throw InterruptedExtractionException()
+            }
             val acquired =
                 withContext(NonCancellable) {
                     repository.claimQueuedOperation(operationId, id.toString()).also { claimed = it }
@@ -130,7 +145,13 @@ class ExtractWorker(
                 try {
                     withContext(NonCancellable) { credentialStore.delete(operationId) }
                 } catch (exception: Exception) {
-                    if (failure == null) failure = exception else failure?.addSuppressed(exception)
+                    if (failure is InterruptedExtractionException) {
+                        failure = InterruptedExtractionCredentialCleanupException(exception)
+                    } else if (failure == null) {
+                        failure = exception
+                    } else {
+                        failure?.addSuppressed(exception)
+                    }
                 }
             }
         }
@@ -153,6 +174,8 @@ class ExtractWorker(
                 val code =
                     if (passwordRequired) {
                         FAILURE_CODE_PASSWORD
+                    } else if (error is InterruptedExtractionException || error is InterruptedExtractionCredentialCleanupException) {
+                        FAILURE_CODE_INTERRUPTED
                     } else {
                         FAILURE_CODE_EXTRACT
                     }
@@ -186,6 +209,9 @@ class ExtractWorker(
         val context = applicationContext
         val archivePath = request?.archivePath
         return when {
+            error is InterruptedExtractionCredentialCleanupException ->
+                context.getString(R.string.operation_interrupted_credential_cleanup_failed)
+            error is InterruptedExtractionException -> context.getString(R.string.operation_interrupted)
             passwordRequired -> context.getString(R.string.archive_password_prompt)
             error is InvalidArchiveEntriesException -> context.getString(R.string.multiple_invalid_archive_entries)
             error is Extractor.EmptyArchiveNotice && archivePath != null ->
@@ -224,10 +250,15 @@ class ExtractWorker(
 
     private class InvalidArchiveEntriesException : IllegalStateException()
 
+    private class InterruptedExtractionException : IllegalStateException()
+
+    private class InterruptedExtractionCredentialCleanupException(cause: Exception) : IllegalStateException(cause)
+
     companion object {
         const val INPUT_OPERATION_ID = "operation_id"
         const val OUTPUT_FAILURE_CODE = "failure_code"
         const val FAILURE_CODE_PASSWORD = ExtractPasswordFailure.REQUIRED
+        const val FAILURE_CODE_INTERRUPTED = "extract_interrupted"
         private const val FAILURE_CODE_EXTRACT = "extract_failed"
         private val log = LoggerFactory.getLogger(ExtractWorker::class.java)
     }

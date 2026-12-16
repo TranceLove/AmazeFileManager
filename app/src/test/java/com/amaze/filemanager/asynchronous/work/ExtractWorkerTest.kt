@@ -21,9 +21,12 @@
 package com.amaze.filemanager.asynchronous.work
 
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ListenableWorker
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.workDataOf
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationRepository
@@ -40,6 +43,7 @@ import io.mockk.every
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -59,10 +63,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -329,6 +335,126 @@ class ExtractWorkerTest {
                 assertEquals(OperationState.SUCCEEDED, repository.getOperation(operationId)?.state)
             } finally {
                 directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun restartedExtractionWaitsForPreviousAttemptAndPreservesPartialOutput(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val app = context.applicationContext as AppConfig
+            val repository = OperationRepository(app.operationDatabase)
+            val credentials = MemoryCredentialStore()
+            OperationCredentialStoreFactory.factory = { credentials }
+            val directory = File(context.cacheDir, "extract-recovery-${System.nanoTime()}").apply { mkdirs() }
+            val archive = File(directory, "archive.zip").apply { writeText("original archive") }
+            val output = File(directory, "output").apply { mkdirs() }
+            val partial = File(output, "entry.txt").apply { writeText("partial output") }
+            val operationId = UUID.randomUUID().toString()
+            val request = ExtractRequest(archive.path, emptyList(), output.path, true, operationId)
+            val work =
+                OneTimeWorkRequestBuilder<ExtractWorker>()
+                    .setInputData(workDataOf(ExtractWorker.INPUT_OPERATION_ID to operationId))
+                    .build()
+            val release = CompletableDeferred<Unit>()
+            try {
+                repository.createOperation(request, archive.name, operationId)
+                credentials.store(operationId, "secret".toCharArray())
+                assertTrue(repository.attachWorkId(operationId, work.id.toString()))
+                assertTrue(repository.claimQueuedOperation(operationId, work.id.toString()))
+                val oldAttempt =
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        OperationExecutionGuard.withOperation(operationId) { release.await() }
+                    }
+                val worker =
+                    TestListenableWorkerBuilder<ExtractWorker>(context)
+                        .setId(work.id)
+                        .setInputData(workDataOf(ExtractWorker.INPUT_OPERATION_ID to operationId))
+                        .build()
+                val restarted = async(start = CoroutineStart.UNDISPATCHED) { worker.doWork() }
+                try {
+                    assertFalse(restarted.isCompleted)
+                    assertEquals(OperationState.RUNNING, repository.getOperation(operationId)?.state)
+                    assertTrue(credentials.values.containsKey(operationId))
+                    assertEquals("partial output", partial.readText())
+                } finally {
+                    release.complete(Unit)
+                    oldAttempt.join()
+                }
+                assertTrue(restarted.await() is ListenableWorker.Result.Failure)
+                val operation = requireNotNull(repository.getOperation(operationId))
+                assertEquals(OperationState.FAILED, operation.state)
+                assertEquals(ExtractWorker.FAILURE_CODE_INTERRUPTED, operation.failureCode)
+                assertEquals(context.getString(R.string.operation_interrupted), operation.failureSummary)
+                assertFalse(credentials.values.containsKey(operationId))
+                assertEquals("original archive", archive.readText())
+                assertEquals("partial output", partial.readText())
+                val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+                val posted = shadowOf(notifications).activeNotifications.single { it.id == operation.notificationId }
+                assertEquals(
+                    operation.failureSummary,
+                    posted.notification.extras.getCharSequence(androidx.core.app.NotificationCompat.EXTRA_TEXT),
+                )
+            } finally {
+                release.complete(Unit)
+                credentials.delete(operationId)
+                app.operationDatabase.openHelper.writableDatabase.execSQL(
+                    "DELETE FROM file_operations WHERE operation_id = ?",
+                    arrayOf(operationId),
+                )
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun interruptedStalledExtractionReportsCredentialCleanupFailure(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val app = context.applicationContext as AppConfig
+            val repository = OperationRepository(app.operationDatabase)
+            val credentials = MemoryCredentialStore()
+            val failingStore =
+                object : OperationCredentialStore by credentials {
+                    override suspend fun delete(operationId: String) {
+                        throw IllegalStateException("Credential cleanup failed")
+                    }
+                }
+            OperationCredentialStoreFactory.factory = { failingStore }
+            val operationId = UUID.randomUUID().toString()
+            val work =
+                OneTimeWorkRequestBuilder<ExtractWorker>()
+                    .setInputData(workDataOf(ExtractWorker.INPUT_OPERATION_ID to operationId))
+                    .build()
+            try {
+                repository.createOperation(
+                    ExtractRequest("/archive.zip", emptyList(), "/output", true, operationId),
+                    "archive.zip",
+                    operationId,
+                )
+                credentials.store(operationId, "secret".toCharArray())
+                assertTrue(repository.attachWorkId(operationId, work.id.toString()))
+                assertTrue(repository.claimQueuedOperation(operationId, work.id.toString()))
+                assertTrue(repository.markStalled(operationId))
+                val manager = workManagerTestRule.workManager
+                manager.enqueue(work).result.get()
+                await().atMost(30, TimeUnit.SECONDS).until {
+                    manager.getWorkInfoById(work.id).get()?.state?.isFinished == true
+                }
+                val operation = requireNotNull(repository.getOperation(operationId))
+                assertEquals(WorkInfo.State.FAILED, manager.getWorkInfoById(work.id).get()?.state)
+                assertEquals(OperationState.FAILED, operation.state)
+                assertEquals(ExtractWorker.FAILURE_CODE_INTERRUPTED, operation.failureCode)
+                assertEquals(
+                    context.getString(R.string.operation_interrupted_credential_cleanup_failed),
+                    operation.failureSummary,
+                )
+                assertTrue(credentials.values.containsKey(operationId))
+            } finally {
+                credentials.delete(operationId)
+                app.operationDatabase.openHelper.writableDatabase.execSQL(
+                    "DELETE FROM file_operations WHERE operation_id = ?",
+                    arrayOf(operationId),
+                )
             }
         }
 

@@ -20,7 +20,6 @@
 
 package com.amaze.filemanager.asynchronous.work
 
-import androidx.work.ExistingWorkPolicy
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.operations.ConflictSetting
@@ -33,6 +32,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -75,13 +75,37 @@ class CopyOperationSchedulerTest {
         }
 
     @Test
+    fun enqueueFailureMarksCopyOperationFailed(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            var operationId: String? = null
+            val scheduler =
+                CopyOperationScheduler(repository) { _, work ->
+                    operationId = work.workSpec.input.getString(CopyWorker.INPUT_OPERATION_ID)
+                    throw IllegalStateException("enqueue failed")
+                }
+            val source = File(context.cacheDir, "copy-source.txt")
+
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking {
+                    scheduler.enqueueCopy(copyRequest(source, File(context.cacheDir, "target"), move = false), source.name)
+                }
+            }
+
+            val operation = repository.getOperation(requireNotNull(operationId))
+            assertEquals(OperationState.FAILED, operation?.state)
+            assertEquals("copy_enqueue_failed", operation?.failureCode)
+        }
+
+    @Test
     fun enqueueRunsCopyWorker(): Unit =
         runBlocking {
             val context = workManagerTestRule.context
             val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
             val scheduler =
                 CopyOperationScheduler(repository) { name, work ->
-                    workManagerTestRule.workManager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, work)
+                    workManagerTestRule.workManager.enqueueOperation(name, work)
                 }
             val directory =
                 File(context.cacheDir, "copy-scheduler-run-${System.nanoTime()}").apply {

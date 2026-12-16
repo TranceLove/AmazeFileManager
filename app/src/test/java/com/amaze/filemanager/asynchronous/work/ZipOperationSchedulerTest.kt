@@ -23,7 +23,6 @@ package com.amaze.filemanager.asynchronous.work
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationDatabase
@@ -129,7 +128,7 @@ class ZipOperationSchedulerTest {
             val workManager = workManagerTestRule.workManager
             val scheduler =
                 ZipOperationScheduler(operationRepository) { name, work ->
-                    workManager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, work)
+                    workManager.enqueueOperation(name, work)
                 }
             val directory = File(context.cacheDir, "zip-scheduler-${System.nanoTime()}").apply { mkdirs() }
             val source = File(directory, "source.txt").apply { writeText("scheduled content") }
