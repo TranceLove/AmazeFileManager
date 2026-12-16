@@ -51,6 +51,20 @@ enum class ConflictSetting {
     RENAME,
 }
 
+object ExtractPasswordFailure {
+    const val REQUIRED = "extract_password_required"
+    const val DISMISSED = "extract_password_dismissed"
+    private const val RETRIED_PREFIX = "extract_password_retried:"
+
+    fun retriedWith(operationId: String): String = "$RETRIED_PREFIX$operationId"
+
+    fun retryOperationId(failureCode: String?): String? =
+        failureCode
+            ?.takeIf { it.startsWith(RETRIED_PREFIX) }
+            ?.removePrefix(RETRIED_PREFIX)
+            ?.takeIf(String::isNotBlank)
+}
+
 data class OperationSource(
     val path: String,
     val openMode: OpenMode,
@@ -149,6 +163,9 @@ data class ExtractRequest(
     val outputDirectory: String,
     val overwriteExisting: Boolean,
     val credentialReference: String? = null,
+    val retryingAfterPasswordFailure: Boolean = false,
+    val deleteArchiveAfterCompletion: Boolean = false,
+    val deleteOutputAfterCompletion: Boolean = false,
 ) : OperationRequest {
     override val type = OperationType.EXTRACT
 

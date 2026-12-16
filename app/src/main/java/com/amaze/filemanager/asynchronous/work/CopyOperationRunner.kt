@@ -63,7 +63,6 @@ class CopyOperationRunner(
     private val cancellationChecker: OperationCancellationChecker,
     private val cancellationPollMillis: Long = CANCELLATION_POLL_MILLIS,
     private val onLowMemory: () -> Unit = {},
-    private val deleteMoveSources: Boolean = true,
     private val enableFastMoveOptimization: Boolean = true,
     private val copyFile: (
         (
@@ -280,7 +279,7 @@ class CopyOperationRunner(
                 }
 
                 checkCancellation()
-                if (deleteMoveSources && request.move && failedPaths.isEmpty()) {
+                if (request.move && failedPaths.isEmpty()) {
                     for (source in copiedSources.filterNot { it.path in movedWithoutCopy }) {
                         checkCancellation()
                         val deleted =
@@ -371,59 +370,7 @@ class CopyOperationRunner(
 
     companion object {
         private const val CANCELLATION_POLL_MILLIS = 250L
-
-        @JvmStatic
-        fun runLegacy(
-            context: Context,
-            request: CopyRequest,
-            progressCallback: LegacyCopyProgressCallback,
-            cancellationCallback: LegacyCopyCancellationCallback,
-            onLowMemory: Runnable = Runnable {},
-        ): CopyOperationResult {
-            val reporter =
-                object : OperationProgressReporter {
-                    override suspend fun report(
-                        progress: OperationProgress,
-                        finalUpdate: Boolean,
-                    ) {
-                        progressCallback.onProgress(progress)
-                    }
-
-                    override suspend fun markStalled() = Unit
-
-                    override suspend fun markResumed() = Unit
-
-                    override fun stopMonitoring() = Unit
-                }
-            val cancellationChecker =
-                object : OperationCancellationChecker {
-                    override suspend fun isCancellationRequested(): Boolean = cancellationCallback.isCancellationRequested()
-
-                    override suspend fun throwIfCancellationRequested() {
-                        if (isCancellationRequested()) {
-                            throw CancellationException("Copy operation was cancelled.")
-                        }
-                    }
-                }
-            return kotlinx.coroutines.runBlocking {
-                CopyOperationRunner(
-                    context,
-                    reporter,
-                    cancellationChecker,
-                    onLowMemory = onLowMemory::run,
-                    deleteMoveSources = false,
-                ).run(request)
-            }
-        }
     }
-}
-
-fun interface LegacyCopyProgressCallback {
-    fun onProgress(progress: OperationProgress)
-}
-
-fun interface LegacyCopyCancellationCallback {
-    fun isCancellationRequested(): Boolean
 }
 
 data class CopyOperationResult(

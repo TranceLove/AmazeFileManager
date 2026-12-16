@@ -24,7 +24,7 @@ import android.os.Build
 import android.os.Environment
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
+import com.amaze.filemanager.asynchronous.TestUpdatePosition
 import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor.OnUpdate
 import com.amaze.filemanager.filesystem.compressed.extractcontents.helpers.RarExtractor
 import com.amaze.filemanager.shadows.ShadowMultiDex
@@ -90,7 +90,7 @@ class MultipartRarExtractorTest {
                     assertEquals((1024 * 128).toLong(), verify.length())
                 }
             },
-            ServiceWatcherUtil.UPDATE_POSITION,
+            TestUpdatePosition.NO_OP,
         ).extractEverything()
         latch.await()
     }
@@ -116,7 +116,7 @@ class MultipartRarExtractorTest {
                     assertEquals((1024 * 128).toLong(), verify.length())
                 }
             },
-            ServiceWatcherUtil.UPDATE_POSITION,
+            TestUpdatePosition.NO_OP,
         ).extractEverything()
         latch.await()
     }

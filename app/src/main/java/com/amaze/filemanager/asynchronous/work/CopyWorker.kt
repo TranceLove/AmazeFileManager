@@ -32,6 +32,7 @@ import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.explorer.EncryptedEntry
 import com.amaze.filemanager.database.models.operations.CopyRequest
 import com.amaze.filemanager.database.models.operations.OperationState
+import com.amaze.filemanager.database.models.operations.OperationType
 import com.amaze.filemanager.filesystem.HybridFile
 import com.amaze.filemanager.filesystem.HybridFileParcelable
 import com.amaze.filemanager.filesystem.files.CryptUtil
@@ -42,6 +43,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 
@@ -62,20 +64,29 @@ class CopyWorker(
         var notificationController: OperationNotificationController? = null
         var progressReporter: WorkerOperationProgressReporter? = null
         var request: CopyRequest? = null
+        var claimed = false
         try {
             val operation =
                 repository.getOperation(operationId)
                     ?: throw IllegalStateException("Copy operation record is missing.")
+            check(operation.type == OperationType.COPY || operation.type == OperationType.MOVE) {
+                "Operation is not a copy or move."
+            }
+            val acquired =
+                withContext(NonCancellable) {
+                    repository.claimQueuedOperation(operationId).also { claimed = it }
+                }
+            if (!acquired) {
+                log.warn("Copy operation {} is no longer queued", operationId)
+                return Result.failure()
+            }
+            currentCoroutineContext().ensureActive()
             request =
                 repository.loadRequest(operationId) as? CopyRequest
                     ?: throw IllegalStateException("Stored copy request is missing or invalid.")
             check(operation.type == request.type) { "Operation is not a matching copy operation." }
-            if (operation.state == OperationState.CANCELLED || operation.cancellationRequested) {
-                repository.markCancelled(operationId)
-                return Result.failure()
-            }
-            check(repository.claimQueuedOperation(operationId)) {
-                "Copy operation is no longer queued."
+            if (repository.isCancellationRequested(operationId)) {
+                throw CancellationException("Copy operation was cancelled.")
             }
 
             val controller = OperationNotificationController(applicationContext, operation)
@@ -137,13 +148,16 @@ class CopyWorker(
             notifyTargetChanged(request)
             return if (result.failedSourcePaths.isEmpty()) Result.success() else Result.failure()
         } catch (exception: CancellationException) {
-            withContext(NonCancellable) {
-                repository.markCancelled(operationId)
-                notificationController?.cancelNotification()
+            if (claimed) {
+                withContext(NonCancellable) {
+                    repository.markCancelled(operationId)
+                    notificationController?.cancelNotification()
+                }
             }
             throw exception
         } catch (exception: Exception) {
             log.error("Copy operation {} failed ({})", operationId, exception.javaClass.simpleName)
+            if (!claimed) return Result.failure()
             val summary = exception.message ?: "Unable to complete the file operation."
             val sources = request?.sources.orEmpty()
             repository.finishOperation(

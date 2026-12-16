@@ -21,7 +21,6 @@
 package com.amaze.filemanager.ui.notifications;
 
 import static android.app.PendingIntent.FLAG_ONE_SHOT;
-import static com.amaze.filemanager.asynchronous.services.AbstractProgressiveService.getPendingIntentFlag;
 
 import java.net.InetAddress;
 
@@ -29,6 +28,7 @@ import com.amaze.filemanager.R;
 import com.amaze.filemanager.asynchronous.services.ftp.FtpService;
 import com.amaze.filemanager.ui.activities.MainActivity;
 import com.amaze.filemanager.utils.NetworkUtil;
+import com.amaze.filemanager.utils.PendingIntentUtils;
 
 import android.app.Notification;
 import android.app.PendingIntent;
@@ -53,7 +53,8 @@ public class FtpNotification {
     Intent notificationIntent = new Intent(context, MainActivity.class);
     notificationIntent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     PendingIntent contentIntent =
-        PendingIntent.getActivity(context, 0, notificationIntent, getPendingIntentFlag(0));
+        PendingIntent.getActivity(
+            context, 0, notificationIntent, PendingIntentUtils.getPendingIntentFlag(0));
 
     long when = System.currentTimeMillis();
 
@@ -74,7 +75,8 @@ public class FtpNotification {
       Intent stopIntent =
           new Intent(FtpService.ACTION_STOP_FTPSERVER).setPackage(context.getPackageName());
       PendingIntent stopPendingIntent =
-          PendingIntent.getBroadcast(context, 0, stopIntent, getPendingIntentFlag(FLAG_ONE_SHOT));
+          PendingIntent.getBroadcast(
+              context, 0, stopIntent, PendingIntentUtils.getPendingIntentFlag(FLAG_ONE_SHOT));
 
       builder.addAction(stopIcon, stopText, stopPendingIntent);
     }

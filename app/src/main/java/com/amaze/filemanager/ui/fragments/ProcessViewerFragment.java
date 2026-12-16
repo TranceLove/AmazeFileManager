@@ -22,7 +22,6 @@ package com.amaze.filemanager.ui.fragments;
 
 import static androidx.core.text.HtmlCompat.FROM_HTML_MODE_COMPACT;
 
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -32,8 +31,6 @@ import org.slf4j.LoggerFactory;
 
 import com.amaze.filemanager.R;
 import com.amaze.filemanager.application.AppConfig;
-import com.amaze.filemanager.asynchronous.services.AbstractProgressiveService;
-import com.amaze.filemanager.asynchronous.services.ExtractService;
 import com.amaze.filemanager.asynchronous.work.OperationCancellationReceiver;
 import com.amaze.filemanager.asynchronous.work.OperationNotificationController;
 import com.amaze.filemanager.database.OperationRepository;
@@ -45,10 +42,7 @@ import com.amaze.filemanager.databinding.ProcessparentBinding;
 import com.amaze.filemanager.filesystem.files.FileUtils;
 import com.amaze.filemanager.ui.activities.MainActivity;
 import com.amaze.filemanager.ui.theme.AppTheme;
-import com.amaze.filemanager.utils.DatapointParcelable;
-import com.amaze.filemanager.utils.ObtainableServiceBinder;
 import com.amaze.filemanager.utils.Utils;
-import com.github.mikephil.charting.charts.LineChart;
 import com.github.mikephil.charting.components.XAxis;
 import com.github.mikephil.charting.components.YAxis;
 import com.github.mikephil.charting.data.Entry;
@@ -56,21 +50,15 @@ import com.github.mikephil.charting.data.LineData;
 import com.github.mikephil.charting.data.LineDataSet;
 import com.github.mikephil.charting.interfaces.datasets.ILineDataSet;
 
-import android.content.ComponentName;
 import android.content.Intent;
-import android.content.ServiceConnection;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.os.Bundle;
-import android.os.IBinder;
-import android.text.Spanned;
 import android.text.format.Formatter;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -85,11 +73,6 @@ import io.reactivex.schedulers.Schedulers;
 public class ProcessViewerFragment extends Fragment {
   private static final Logger LOG = LoggerFactory.getLogger(ProcessViewerFragment.class);
 
-  /**
-   * Helps defining the result type for {@link #processResults(DatapointParcelable, int)} to process
-   */
-  private static final int SERVICE_EXTRACT = 0;
-
   private boolean isInitialized = false;
   private MainActivity mainActivity;
   private int accentColor;
@@ -103,11 +86,6 @@ public class ProcessViewerFragment extends Fragment {
   private long lastSampledAt = Long.MIN_VALUE;
   private Disposable operationSubscription;
   private Disposable progressSubscription;
-
-  /** Time in seconds just for showing to the user. No guarantees. */
-  private long looseTimeInSeconds = 0L;
-
-  private ServiceConnection mExtractConnection;
 
   @Override
   public View onCreateView(
@@ -147,8 +125,6 @@ public class ProcessViewerFragment extends Fragment {
   public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
     super.onViewCreated(view, savedInstanceState);
 
-    mExtractConnection = new CustomServiceConnection(this, binding.progressChart, SERVICE_EXTRACT);
-
     mainActivity.getAppbar().setTitle(R.string.process_viewer);
     mainActivity.hideFab();
     mainActivity.getAppbar().getBottomBar().setVisibility(View.GONE);
@@ -167,16 +143,12 @@ public class ProcessViewerFragment extends Fragment {
     super.onResume();
 
     observeWorkManagerOperations();
-
-    Intent intent1 = new Intent(getActivity(), ExtractService.class);
-    getActivity().bindService(intent1, mExtractConnection, 0);
   }
 
   @Override
   public void onPause() {
     super.onPause();
     disposeOperationSubscriptions();
-    getActivity().unbindService(mExtractConnection);
   }
 
   @Override
@@ -184,87 +156,6 @@ public class ProcessViewerFragment extends Fragment {
     super.onDestroyView();
     binding = null;
     mainActivity = null;
-  }
-
-  public void processResults(final DatapointParcelable dataPackage, int serviceType) {
-    if (binding == null || displayedOperationId != null) return;
-
-    if (dataPackage != null) {
-      String name = dataPackage.getName();
-      long total = dataPackage.getTotalSize();
-      long doneBytes = dataPackage.getByteProgress();
-
-      if (!isInitialized) {
-
-        // initializing views for the first time
-        chartInit(total);
-
-        // setting progress image
-        setupDrawables(serviceType);
-        isInitialized = true;
-      }
-
-      addEntry(
-          FileUtils.readableFileSizeFloat(doneBytes),
-          FileUtils.readableFileSizeFloat(dataPackage.getSpeedRaw()));
-
-      binding.textViewProgressFileName.setText(name);
-
-      Spanned bytesText =
-          HtmlCompat.fromHtml(
-              getResources().getString(R.string.written)
-                  + " <font color='"
-                  + accentColor
-                  + "'><i>"
-                  + Formatter.formatFileSize(getContext(), doneBytes)
-                  + " </font></i>"
-                  + getResources().getString(R.string.out_of)
-                  + " <i>"
-                  + Formatter.formatFileSize(getContext(), total)
-                  + "</i>",
-              FROM_HTML_MODE_COMPACT);
-      binding.textViewProgressBytes.setText(bytesText);
-
-      Spanned fileProcessedSpan =
-          HtmlCompat.fromHtml(
-              getResources().getString(R.string.processing_file)
-                  + " <font color='"
-                  + accentColor
-                  + "'><i>"
-                  + dataPackage.getSourceProgress()
-                  + " </font></i>"
-                  + getResources().getString(R.string.of)
-                  + " <i>"
-                  + dataPackage.getAmountOfSourceFiles()
-                  + "</i>",
-              FROM_HTML_MODE_COMPACT);
-      binding.textViewProgressFile.setText(fileProcessedSpan);
-
-      Spanned speedSpan =
-          HtmlCompat.fromHtml(
-              getResources().getString(R.string.current_speed)
-                  + ": <font color='"
-                  + accentColor
-                  + "'><i>"
-                  + Formatter.formatFileSize(getContext(), dataPackage.getSpeedRaw())
-                  + "/s</font></i>",
-              FROM_HTML_MODE_COMPACT);
-      binding.textViewProgressSpeed.setText(speedSpan);
-
-      Spanned timerSpan =
-          HtmlCompat.fromHtml(
-              getResources().getString(R.string.service_timer)
-                  + ": <font color='"
-                  + accentColor
-                  + "'><i>"
-                  + Utils.formatTimer(++looseTimeInSeconds)
-                  + "</font></i>",
-              FROM_HTML_MODE_COMPACT);
-
-      binding.textViewProgressTimer.setText(timerSpan);
-
-      if (dataPackage.getCompleted()) binding.deleteButton.setVisibility(View.GONE);
-    }
   }
 
   private void observeWorkManagerOperations() {
@@ -573,48 +464,6 @@ public class ProcessViewerFragment extends Fragment {
     }
   }
 
-  /** Setup drawables and click listeners based on the SERVICE_* constants */
-  private void setupDrawables(int serviceType) {
-    switch (serviceType) {
-      case SERVICE_EXTRACT:
-        if (mainActivity.getAppTheme().equals(AppTheme.DARK)
-            || mainActivity.getAppTheme().equals(AppTheme.BLACK)) {
-
-          Drawable zipBoxIcon =
-              ContextCompat.getDrawable(requireContext(), R.drawable.ic_zip_box_white);
-          binding.progressImage.setImageDrawable(zipBoxIcon);
-        } else {
-          Drawable greyZipBoxIcon =
-              ContextCompat.getDrawable(requireContext(), R.drawable.ic_zip_box_grey);
-          binding.progressImage.setImageDrawable(greyZipBoxIcon);
-        }
-        binding.textViewProgressType.setText(getResources().getString(R.string.extracting));
-        cancelBroadcast(new Intent(ExtractService.TAG_BROADCAST_EXTRACT_CANCEL));
-        break;
-    }
-  }
-
-  /** Setup click listener to cancel button click for various intent types */
-  private void cancelBroadcast(final Intent intent) {
-    if (binding == null) return;
-
-    binding.deleteButton.setOnClickListener(
-        v -> {
-          Toast.makeText(
-                  getActivity(), getResources().getString(R.string.stopping), Toast.LENGTH_LONG)
-              .show();
-          getActivity().sendBroadcast(intent);
-          binding.textViewProgressType.setText(getResources().getString(R.string.cancelled));
-          binding.textViewProgressSpeed.setText("");
-          binding.textViewProgressFile.setText("");
-          binding.textViewProgressBytes.setText("");
-          binding.textViewProgressFileName.setText("");
-
-          binding.textViewProgressType.setTextColor(
-              Utils.getColor(getContext(), android.R.color.holo_red_light));
-        });
-  }
-
   /**
    * Add a new entry dynamically to the chart, initializes a {@link LineDataSet} if not done so
    *
@@ -680,64 +529,5 @@ public class ProcessViewerFragment extends Fragment {
     xAxis.setTypeface(Typeface.DEFAULT_BOLD);
     binding.progressChart.setData(lineData);
     binding.progressChart.invalidate();
-  }
-
-  private static class CustomServiceConnection implements ServiceConnection {
-
-    private final WeakReference<ProcessViewerFragment> fragment;
-    private final WeakReference<LineChart> lineChart;
-    private final int serviceType;
-
-    public CustomServiceConnection(
-        ProcessViewerFragment frag, LineChart lineChart, int serviceType) {
-      fragment = new WeakReference<>(frag);
-      this.lineChart = new WeakReference<>(lineChart);
-      this.serviceType = serviceType;
-    }
-
-    @Override
-    public void onServiceConnected(ComponentName name, IBinder service) {
-      ObtainableServiceBinder<? extends AbstractProgressiveService> binder =
-          (ObtainableServiceBinder<? extends AbstractProgressiveService>) service;
-      AbstractProgressiveService specificService = binder.getService();
-
-      for (int i = 0; i < specificService.getDataPackageSize(); i++) {
-        DatapointParcelable dataPackage = specificService.getDataPackage(i);
-        ProcessViewerFragment processViewerFragment = fragment.get();
-        if (processViewerFragment != null) {
-          processViewerFragment.processResults(dataPackage, serviceType);
-        }
-      }
-
-      // animate the chart a little after initial values have been applied
-      LineChart chart = lineChart.get();
-      if (chart != null) {
-        chart.animateXY(500, 500);
-      }
-
-      specificService.setProgressListener(
-          new AbstractProgressiveService.ProgressListener() {
-            @Override
-            public void onUpdate(final DatapointParcelable dataPackage) {
-              ProcessViewerFragment processViewerFragment = fragment.get();
-              if (processViewerFragment != null) {
-                if (processViewerFragment.getActivity() == null) {
-                  // callback called when we're not inside the app
-                  return;
-                }
-                processViewerFragment
-                    .getActivity()
-                    .runOnUiThread(
-                        () -> processViewerFragment.processResults(dataPackage, serviceType));
-              }
-            }
-
-            @Override
-            public void refresh() {}
-          });
-    }
-
-    @Override
-    public void onServiceDisconnected(ComponentName name) {}
   }
 }

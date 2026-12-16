@@ -66,20 +66,26 @@ class ZipWorker(
 
         var notificationController: OperationNotificationController? = null
         var progressReporter: WorkerOperationProgressReporter? = null
+        var claimed = false
         try {
             val operation =
                 repository.getOperation(operationId)
                     ?: throw IllegalStateException("ZIP operation record is missing.")
             check(operation.type == OperationType.ZIP) { "Operation is not a ZIP operation." }
+            val acquired =
+                withContext(NonCancellable) {
+                    repository.claimQueuedOperation(operationId).also { claimed = it }
+                }
+            if (!acquired) {
+                log.warn("ZIP operation {} is no longer queued", operationId)
+                return Result.failure()
+            }
+            currentCoroutineContext().ensureActive()
             val request =
                 repository.loadRequest(operationId) as? ZipRequest
                     ?: throw IllegalStateException("Stored ZIP request is missing or invalid.")
-            if (operation.state == OperationState.CANCELLED || operation.cancellationRequested) {
-                repository.markCancelled(operationId)
-                return Result.failure()
-            }
-            check(repository.claimQueuedOperation(operationId)) {
-                "ZIP operation is no longer queued."
+            if (repository.isCancellationRequested(operationId)) {
+                throw CancellationException("ZIP operation was cancelled.")
             }
 
             val controller = OperationNotificationController(applicationContext, operation)
@@ -182,13 +188,16 @@ class ZipWorker(
                 }
             }
         } catch (exception: CancellationException) {
-            withContext(NonCancellable) {
-                repository.markCancelled(operationId)
-                notificationController?.cancelNotification()
+            if (claimed) {
+                withContext(NonCancellable) {
+                    repository.markCancelled(operationId)
+                    notificationController?.cancelNotification()
+                }
             }
             throw exception
         } catch (exception: Exception) {
             log.error("ZIP operation {} failed ({})", operationId, exception.javaClass.simpleName)
+            if (!claimed) return Result.failure()
             val failureSummary = exception.message ?: "Unable to create the ZIP archive."
             repository.finishOperation(
                 operationId,

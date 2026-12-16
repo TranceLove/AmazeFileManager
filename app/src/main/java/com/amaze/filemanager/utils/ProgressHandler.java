@@ -20,13 +20,10 @@
 
 package com.amaze.filemanager.utils;
 
-import com.amaze.filemanager.ui.fragments.ProcessViewerFragment;
-
 /**
  * Created by arpitkh96 on 18/8/16.
  *
- * <p>Base class to handle progress of services operation Utilized for generation of notification,
- * talking to {@link ProcessViewerFragment} through {@link DatapointParcelable}
+ * <p>Tracks file-operation progress and notifies the operation-specific progress listener.
  */
 public class ProgressHandler {
 
@@ -51,7 +48,7 @@ public class ProgressHandler {
   /** file name currently being processed */
   private volatile String fileName;
 
-  /** boolean manages the lifecycle of service and whether it should be canceled */
+  /** Whether the current file operation should stop. */
   private volatile boolean isCancelled = false;
 
   /** callback interface to interact with process viewer fragment and notification */
@@ -127,10 +124,7 @@ public class ProgressHandler {
     return ((float) writtenSize / totalSize) * 100;
   }
 
-  /**
-   * An interface responsible for talking to this object Utilized by relevant service and eventually
-   * for notification generation and process viewer fragment
-   */
+  /** Receives the calculated byte rate for the current operation. */
   public interface ProgressListener {
     /**
      * @param speed raw write speed in bytes

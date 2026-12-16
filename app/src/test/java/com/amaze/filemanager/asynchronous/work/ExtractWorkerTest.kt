@@ -22,19 +22,26 @@ package com.amaze.filemanager.asynchronous.work
 
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
+import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationRepository
+import com.amaze.filemanager.database.models.operations.ExtractPasswordFailure
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.filesystem.FileUtil
+import com.amaze.filemanager.filesystem.compressed.CompressedHelper
 import com.amaze.filemanager.utils.security.KeystoreOperationCredentialStore
 import com.amaze.filemanager.utils.security.OperationCredentialStore
 import com.amaze.filemanager.utils.security.OperationCredentialUnavailableException
+import com.github.junrar.exception.UnsupportedRarVersionException
 import io.mockk.every
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.lingala.zip4j.ZipFile
@@ -55,6 +62,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -141,6 +149,185 @@ class ExtractWorkerTest {
                 assertEquals(3, setOf(firstId, secondId, thirdId).size)
             } finally {
                 password.fill('\u0000')
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun encryptedSevenZipRetriesWrongPasswordWithNewWorker(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val credentials = MemoryCredentialStore()
+            OperationCredentialStoreFactory.factory = { credentials }
+            val directory = File(context.cacheDir, "extract-sevenzip-${System.nanoTime()}").apply { mkdirs() }
+            try {
+                for (fixture in listOf("test-archive-encrypted.7z", "test-archive-encrypted-list.7z")) {
+                    val archive = File(directory, fixture)
+                    requireNotNull(javaClass.getResourceAsStream("/$fixture")).use { input ->
+                        archive.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    val output = File(directory, "$fixture-output")
+                    val request = ExtractRequest(archive.absolutePath, emptyList(), output.absolutePath, true)
+                    lateinit var work: OneTimeWorkRequest
+                    val scheduler =
+                        ExtractOperationScheduler(repository, credentials) { name, scheduled ->
+                            work = scheduled
+                            workManagerTestRule.workManager
+                                .enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, scheduled)
+                                .result.get()
+                        }
+
+                    suspend fun attempt(
+                        previous: String?,
+                        password: CharArray?,
+                    ): String {
+                        val id =
+                            if (previous == null) {
+                                scheduler.enqueue(request, password, fixture)
+                            } else {
+                                scheduler.retry(previous, requireNotNull(password))
+                            }
+                        await().atMost(30, TimeUnit.SECONDS).until {
+                            workManagerTestRule.workManager.getWorkInfoById(work.id).get()?.state?.isFinished == true
+                        }
+                        return id
+                    }
+
+                    val unverified = attempt(null, "incorrect".toCharArray())
+                    assertEquals(OperationState.FAILED, repository.getOperation(unverified)?.state)
+                    assertNotEquals(ExtractWorker.FAILURE_CODE_PASSWORD, repository.getOperation(unverified)?.failureCode)
+                    val first = attempt(null, null)
+                    assertEquals(ExtractWorker.FAILURE_CODE_PASSWORD, repository.getOperation(first)?.failureCode)
+                    val second = attempt(first, "incorrect".toCharArray())
+                    assertTrue((repository.loadRequest(second) as ExtractRequest).retryingAfterPasswordFailure)
+                    assertEquals(ExtractWorker.FAILURE_CODE_PASSWORD, repository.getOperation(second)?.failureCode)
+                    val third = attempt(second, "123456".toCharArray())
+                    assertEquals(OperationState.SUCCEEDED, repository.getOperation(third)?.state)
+                    assertTrue(File(output, "test-archive/1/8").isFile)
+                    assertTrue(credentials.values.isEmpty())
+                }
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun fullExtractionLaunchPreservesDefaultAndCustomDestinations(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val directory = File(context.cacheDir, "extract-launch-${System.nanoTime()}").apply { mkdirs() }
+            val archive = File(directory, "Example.zip")
+            val custom = File(directory, "custom").apply { mkdirs() }
+            try {
+                ZipOutputStream(FileOutputStream(archive)).use {
+                    it.putNextEntry(ZipEntry("entry.txt"))
+                    it.write("content".toByteArray())
+                    it.closeEntry()
+                }
+                val decompressor = requireNotNull(CompressedHelper.getCompressorInstance(context, archive))
+                decompressor.decompress(archive.absolutePath)
+                await().atMost(30, TimeUnit.SECONDS).until {
+                    repository.observeProcessOperations(0).firstOrError().blockingGet().any {
+                        it.displayName == archive.name && it.state == OperationState.SUCCEEDED
+                    }
+                }
+                assertEquals("content", File(directory, "example/entry.txt").readText())
+
+                decompressor.decompress(custom.absolutePath + File.separator)
+                await().atMost(30, TimeUnit.SECONDS).until {
+                    repository.observeProcessOperations(0).firstOrError().blockingGet().count {
+                        it.displayName == archive.name && it.state == OperationState.SUCCEEDED
+                    } == 2
+                }
+                assertEquals("content", File(custom, "example/entry.txt").readText())
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun selectedEntryExtractionOnlyWritesRequestedEntries(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val directory = File(context.cacheDir, "extract-selected-${System.nanoTime()}").apply { mkdirs() }
+            val archive = File(directory, "selected.zip")
+            try {
+                ZipOutputStream(FileOutputStream(archive)).use { zip ->
+                    listOf("selected.txt", "not-selected.txt").forEach { name ->
+                        zip.putNextEntry(ZipEntry(name))
+                        zip.write(name.toByteArray())
+                        zip.closeEntry()
+                    }
+                }
+                val output = File(directory, "output")
+                val request = ExtractRequest(archive.absolutePath, listOf("selected.txt"), output.absolutePath, true)
+                lateinit var work: OneTimeWorkRequest
+                val scheduler =
+                    ExtractOperationScheduler(repository, MemoryCredentialStore()) { name, scheduled ->
+                        work = scheduled
+                        workManagerTestRule.workManager
+                            .enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, scheduled)
+                            .result.get()
+                    }
+
+                val id = scheduler.enqueue(request, null, archive.name)
+                await().atMost(30, TimeUnit.SECONDS).until {
+                    workManagerTestRule.workManager.getWorkInfoById(work.id).get()?.state?.isFinished == true
+                }
+
+                assertEquals(OperationState.SUCCEEDED, repository.getOperation(id)?.state)
+                assertTrue(File(output, "selected.txt").isFile)
+                assertFalse(File(output, "not-selected.txt").exists())
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun duplicateWorkerAfterCompletionDoesNotExtractAgain(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val directory = File(context.cacheDir, "extract-duplicate-${System.nanoTime()}").apply { mkdirs() }
+            val archive = File(directory, "archive.zip")
+            try {
+                ZipOutputStream(FileOutputStream(archive)).use { zip ->
+                    zip.putNextEntry(ZipEntry("entry.txt"))
+                    zip.write("original".toByteArray())
+                    zip.closeEntry()
+                }
+                val request = ExtractRequest(archive.absolutePath, emptyList(), File(directory, "output").path, true)
+                lateinit var scheduledWork: OneTimeWorkRequest
+                val scheduler =
+                    ExtractOperationScheduler(repository, MemoryCredentialStore()) { name, work ->
+                        scheduledWork = work
+                        workManagerTestRule.workManager
+                            .enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, work)
+                            .result.get()
+                    }
+                val operationId = scheduler.enqueue(request, null, archive.name)
+                await().atMost(30, TimeUnit.SECONDS).until {
+                    workManagerTestRule.workManager.getWorkInfoById(scheduledWork.id).get()?.state?.isFinished == true
+                }
+                assertEquals(OperationState.SUCCEEDED, repository.getOperation(operationId)?.state)
+
+                val extractedFile = File(request.outputDirectory, "entry.txt")
+                extractedFile.writeText("preserve completed output")
+                val duplicate =
+                    OneTimeWorkRequestBuilder<ExtractWorker>()
+                        .setInputData(scheduledWork.workSpec.input)
+                        .build()
+                workManagerTestRule.workManager.enqueue(duplicate).result.get()
+                await().atMost(30, TimeUnit.SECONDS).until {
+                    workManagerTestRule.workManager.getWorkInfoById(duplicate.id).get()?.state?.isFinished == true
+                }
+
+                assertEquals("preserve completed output", extractedFile.readText())
+                assertEquals(OperationState.SUCCEEDED, repository.getOperation(operationId)?.state)
+            } finally {
                 directory.deleteRecursively()
             }
         }
@@ -266,6 +453,70 @@ class ExtractWorkerTest {
         }
 
     @Test
+    fun concurrentRetriesCreateOnlyOneNewAttempt(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val credentials = MemoryCredentialStore()
+            val enqueued = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val scheduler = ExtractOperationScheduler(repository, credentials) { name, _ -> enqueued.add(name) }
+            val first = scheduler.enqueue(ExtractRequest("/archive.zip", listOf("entry"), "/out", true), null, "archive")
+            assertTrue(repository.finishOperation(first, OperationState.FAILED, ExtractPasswordFailure.REQUIRED))
+            val passwords = listOf("first".toCharArray(), "second".toCharArray())
+
+            val attempts = passwords.map { password -> async { runCatching { scheduler.retry(first, password) } } }.awaitAll()
+
+            val retryId = attempts.single { it.isSuccess }.getOrThrow()
+            assertEquals(1, attempts.count { it.isFailure })
+            assertEquals(2, enqueued.size)
+            assertEquals(ExtractPasswordFailure.retriedWith(retryId), repository.getOperation(first)?.failureCode)
+            passwords.forEach { assertArrayEquals(CharArray(it.size), it) }
+            credentials.delete(retryId)
+        }
+
+    @Test
+    fun dismissedPasswordFailureCannotBeRetried(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val credentials = MemoryCredentialStore()
+            var enqueueCount = 0
+            val scheduler = ExtractOperationScheduler(repository, credentials) { _, _ -> enqueueCount++ }
+            val first = scheduler.enqueue(ExtractRequest("/archive.zip", emptyList(), "/out", true), null, "archive")
+            assertTrue(repository.finishOperation(first, OperationState.FAILED, ExtractPasswordFailure.REQUIRED))
+            assertTrue(repository.dismissExtractPasswordFailure(first))
+            assertFalse(repository.dismissExtractPasswordFailure(first))
+            val password = "password".toCharArray()
+
+            assertTrue(runCatching { scheduler.retry(first, password) }.isFailure)
+            assertEquals(ExtractPasswordFailure.DISMISSED, repository.getOperation(first)?.failureCode)
+            assertEquals(1, enqueueCount)
+            assertArrayEquals(CharArray(password.size), password)
+        }
+
+    @Test
+    fun failedRetryEnqueueRestoresPasswordPrompt(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val credentials = MemoryCredentialStore()
+            var enqueueCount = 0
+            val scheduler =
+                ExtractOperationScheduler(repository, credentials) { _, _ ->
+                    enqueueCount++
+                    if (enqueueCount > 1) error("enqueue failed")
+                }
+            val first = scheduler.enqueue(ExtractRequest("/archive.zip", emptyList(), "/out", true), null, "archive")
+            assertTrue(repository.finishOperation(first, OperationState.FAILED, ExtractPasswordFailure.REQUIRED))
+            val password = "password".toCharArray()
+
+            assertTrue(runCatching { scheduler.retry(first, password) }.isFailure)
+            assertEquals(ExtractPasswordFailure.REQUIRED, repository.getOperation(first)?.failureCode)
+            assertTrue(credentials.values.isEmpty())
+            assertArrayEquals(CharArray(password.size), password)
+        }
+
+    @Test
     fun corruptArchiveIsNotReportedAsPasswordRequired(): Unit =
         runBlocking {
             val context = workManagerTestRule.context
@@ -295,6 +546,12 @@ class ExtractWorkerTest {
                 assertEquals(WorkInfo.State.FAILED, manager.getWorkInfoById(work.id).get()?.state)
                 assertEquals(OperationState.FAILED, repository.getOperation(id)?.state)
                 assertNotEquals(ExtractWorker.FAILURE_CODE_PASSWORD, repository.getOperation(id)?.failureCode)
+                assertTrue(
+                    repository.getOperation(id)?.failureSummary?.startsWith(
+                        context.getString(R.string.error_bad_archive_without_info, archive.absolutePath)
+                            .removeSuffix("."),
+                    ) == true,
+                )
             } finally {
                 archive.delete()
             }
@@ -338,9 +595,53 @@ class ExtractWorkerTest {
                 assertEquals(WorkInfo.State.FAILED, manager.getWorkInfoById(work.id).get()?.state)
                 assertEquals(OperationState.FAILED, repository.getOperation(id)?.state)
                 assertNotEquals(ExtractWorker.FAILURE_CODE_PASSWORD, repository.getOperation(id)?.failureCode)
+                assertEquals(
+                    context.getString(R.string.error_archive_cannot_extract, "entry.txt", directory.absolutePath),
+                    repository.getOperation(id)?.failureSummary,
+                )
                 assertFalse(File(directory, "entry.txt").exists())
             } finally {
                 unmockkStatic(FileUtil::class)
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun unsupportedRarVersionRetainsActionableFailureMessage(): Unit =
+        runBlocking {
+            val context = workManagerTestRule.context
+            val repository = OperationRepository((context.applicationContext as AppConfig).operationDatabase)
+            val directory = File(context.cacheDir, "extract-unsupported-${System.nanoTime()}").apply { mkdirs() }
+            val archive = File(directory, "archive.rar").apply { writeText("archive") }
+            try {
+                mockkStatic(CompressedHelper::class)
+                every { CompressedHelper.getExtractorInstance(any(), any(), any(), any(), any()) } throws
+                    IOException(UnsupportedRarVersionException())
+                lateinit var work: OneTimeWorkRequest
+                val scheduler =
+                    ExtractOperationScheduler(repository, MemoryCredentialStore()) { name, scheduled ->
+                        work = scheduled
+                        workManagerTestRule.workManager
+                            .enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, scheduled)
+                            .result.get()
+                    }
+                val id =
+                    scheduler.enqueue(
+                        ExtractRequest(archive.absolutePath, emptyList(), directory.absolutePath, true),
+                        null,
+                        archive.name,
+                    )
+                val manager = workManagerTestRule.workManager
+                await().atMost(30, TimeUnit.SECONDS).until {
+                    manager.getWorkInfoById(work.id).get()?.state?.isFinished == true
+                }
+                assertEquals(WorkInfo.State.FAILED, manager.getWorkInfoById(work.id).get()?.state)
+                assertEquals(
+                    context.getString(R.string.error_unsupported_rar_version, archive.absolutePath),
+                    repository.getOperation(id)?.failureSummary,
+                )
+            } finally {
+                unmockkStatic(CompressedHelper::class)
                 directory.deleteRecursively()
             }
         }

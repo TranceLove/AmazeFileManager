@@ -51,6 +51,12 @@ interface OperationDao {
     @Query("SELECT * FROM operation_requests WHERE operation_id = :operationId")
     fun getRequest(operationId: String): OperationRequestEntity?
 
+    @Query("UPDATE operation_requests SET payload_json = :payloadJson WHERE operation_id = :operationId")
+    fun updateRequestPayload(
+        operationId: String,
+        payloadJson: String,
+    ): Int
+
     @Query("SELECT * FROM file_operations WHERE work_id = :workId")
     fun getOperationByWorkId(workId: String): OperationEntity?
 
@@ -157,6 +163,21 @@ interface OperationDao {
         failureCode: String?,
         failureSummary: String?,
         failedItemsJson: String?,
+    ): Int
+
+    @Query(
+        """
+        UPDATE file_operations
+        SET failure_code = :newCode, updated_at = :now
+        WHERE operation_id = :operationId AND type = 'EXTRACT' AND state = 'FAILED'
+            AND failure_code = :expectedCode
+        """,
+    )
+    fun updateExtractPasswordFailure(
+        operationId: String,
+        expectedCode: String,
+        newCode: String,
+        now: Long,
     ): Int
 
     @Query(

@@ -29,15 +29,19 @@ import androidx.work.workDataOf
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationRepository
+import com.amaze.filemanager.database.models.operations.ExtractPasswordFailure
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.database.models.operations.OperationType
+import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor
 import com.amaze.filemanager.ui.activities.MainActivity
 import com.amaze.filemanager.utils.security.OperationCredentialUnavailableException
+import com.github.junrar.exception.UnsupportedRarVersionException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.PasswordRequiredException
 import org.slf4j.LoggerFactory
@@ -68,10 +72,14 @@ class ExtractWorker(
                     ?: throw IllegalStateException("Extraction operation record is missing.")
             check(operation.type == OperationType.EXTRACT) { "Operation is not an extraction." }
             if (operation.state.isTerminal) return Result.failure()
-            check(repository.claimQueuedOperation(operationId)) {
+            val acquired =
+                withContext(NonCancellable) {
+                    repository.claimQueuedOperation(operationId).also { claimed = it }
+                }
+            check(acquired) {
                 "Extraction operation is no longer queued."
             }
-            claimed = true
+            currentCoroutineContext().ensureActive()
             request =
                 repository.loadRequest(operationId) as? ExtractRequest
                     ?: throw IllegalStateException("Stored extraction request is missing or invalid.")
@@ -131,34 +139,36 @@ class ExtractWorker(
             if (cancelled && failure == null) {
                 repository.markCancelled(operationId)
                 controller?.cancelNotification()
+                deleteCachedExtraction(operationId)
                 return@withContext Result.failure()
             }
             val error = failure
             if (error != null) {
+                val passwordRequired =
+                    error is PasswordRequiredException ||
+                        (
+                            error is SevenZipPasswordOrCorruptionException &&
+                                request?.retryingAfterPasswordFailure == true
+                        )
                 val code =
-                    if (error is PasswordRequiredException) {
+                    if (passwordRequired) {
                         FAILURE_CODE_PASSWORD
                     } else {
                         FAILURE_CODE_EXTRACT
                     }
-                val summary =
-                    applicationContext.getString(
-                        when (error) {
-                            is PasswordRequiredException -> R.string.archive_password_prompt
-                            is InvalidArchiveEntriesException -> R.string.multiple_invalid_archive_entries
-                            else -> R.string.error_cant_decompress_that_file
-                        },
-                    )
+                val summary = failureSummary(error, request, passwordRequired)
                 check(repository.finishOperation(operationId, OperationState.FAILED, code, summary)) {
                     "Unable to persist extraction failure."
                 }
                 controller?.notifyFailure(summary)
+                if (!passwordRequired) deleteCachedExtraction(operationId)
                 return@withContext Result.failure(workDataOf(OUTPUT_FAILURE_CODE to code))
             }
             check(repository.finishOperation(operationId, OperationState.SUCCEEDED)) {
                 "Unable to persist extraction success."
             }
             controller?.cancelNotification()
+            deleteCachedExtraction(operationId)
             applicationContext.sendBroadcast(
                 Intent(MainActivity.KEY_INTENT_LOAD_LIST)
                     .putExtra(MainActivity.KEY_INTENT_LOAD_LIST_FILE, request?.outputDirectory)
@@ -168,12 +178,56 @@ class ExtractWorker(
         }
     }
 
+    private fun failureSummary(
+        error: Exception,
+        request: ExtractRequest?,
+        passwordRequired: Boolean,
+    ): String {
+        val context = applicationContext
+        val archivePath = request?.archivePath
+        return when {
+            passwordRequired -> context.getString(R.string.archive_password_prompt)
+            error is InvalidArchiveEntriesException -> context.getString(R.string.multiple_invalid_archive_entries)
+            error is Extractor.EmptyArchiveNotice && archivePath != null ->
+                context.getString(R.string.error_empty_archive, archivePath)
+            error is Extractor.BadArchiveNotice && archivePath != null ->
+                if (error.cause?.message.isNullOrEmpty()) {
+                    context.getString(R.string.error_bad_archive_without_info, archivePath)
+                } else {
+                    context.getString(R.string.error_bad_archive_with_info, archivePath, error.message)
+                }
+            archivePath != null &&
+                generateSequence<Throwable>(error) { current -> current.cause?.takeUnless { it === current } }
+                    .any { it is UnsupportedRarVersionException } ->
+                context.getString(R.string.error_unsupported_rar_version, archivePath)
+            error is Extractor.OutputFileException ->
+                error.message ?: context.getString(R.string.error_cant_decompress_that_file)
+            else -> context.getString(R.string.error_cant_decompress_that_file)
+        }
+    }
+
+    private suspend fun deleteCachedExtraction(operationId: String) {
+        val request = repository.loadRequest(operationId) as? ExtractRequest ?: return
+        if (request.deleteArchiveAfterCompletion) {
+            val archive = java.io.File(request.archivePath)
+            if (archive.exists() && !archive.delete()) {
+                log.warn("Unable to remove temporary extraction archive")
+            }
+        }
+        if (request.deleteOutputAfterCompletion) {
+            val output = java.io.File(request.outputDirectory)
+            if (output.exists() && !output.deleteRecursively()) {
+                log.warn("Unable to remove temporary extraction output")
+            }
+        }
+    }
+
     private class InvalidArchiveEntriesException : IllegalStateException()
 
     companion object {
         const val INPUT_OPERATION_ID = "operation_id"
         const val OUTPUT_FAILURE_CODE = "failure_code"
-        const val FAILURE_CODE_PASSWORD = "extract_password_required"
+        const val FAILURE_CODE_PASSWORD = ExtractPasswordFailure.REQUIRED
         private const val FAILURE_CODE_EXTRACT = "extract_failed"
         private val log = LoggerFactory.getLogger(ExtractWorker::class.java)
     }

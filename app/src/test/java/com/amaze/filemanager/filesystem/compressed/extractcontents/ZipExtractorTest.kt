@@ -22,7 +22,7 @@ package com.amaze.filemanager.filesystem.compressed.extractcontents
 
 import android.os.Environment
 import androidx.test.core.app.ApplicationProvider
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
+import com.amaze.filemanager.asynchronous.TestUpdatePosition
 import com.amaze.filemanager.filesystem.compressed.extractcontents.helpers.ZipExtractor
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,7 +62,7 @@ class ZipExtractorTest : AbstractArchiveExtractorTest() {
 
                     override fun onFinish() = Unit
                 },
-                ServiceWatcherUtil.UPDATE_POSITION,
+                TestUpdatePosition.NO_OP,
             )
 
         // Extraction must succeed — path-traversal entries are quarantined, not thrown

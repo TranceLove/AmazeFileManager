@@ -274,29 +274,18 @@ class CryptWorkerTest {
     @Test
     fun cancellationWithCredentialCleanupFailureIsReportedAsFailure(): Unit =
         runBlocking {
-            OperationCredentialStoreFactory.factory = { FailingDeleteCredentialStore() }
-            val directory = createTempDirectory()
-            val source = File(directory, "source.txt.aes").apply { writeText("not read after cancellation") }
-            val target = File(directory, "output").apply { mkdirs() }
-            val operationId = UUID.randomUUID().toString()
-            val request = decryptRequest(source, target, operationId)
-            repository.createOperation(request, source.name, operationId)
-            assertTrue(repository.claimQueuedOperation(operationId))
-            assertTrue(repository.requestCancellation(operationId))
+            OperationCredentialStoreFactory.factory = {
+                object : OperationCredentialStore by credentials {
+                    override suspend fun read(operationId: String): CharArray? {
+                        assertTrue(repository.requestCancellation(operationId))
+                        throw kotlinx.coroutines.CancellationException("Cancelled during credential access")
+                    }
 
-            val result = buildDecryptWorker(operationId).doWork()
-
-            val operation = repository.getOperation(operationId)
-            assertTrue(result is ListenableWorker.Result.Failure)
-            assertEquals(OperationState.FAILED, operation?.state)
-            assertTrue(operation?.failureSummary?.isNotBlank() == true)
-            directory.deleteRecursively()
-        }
-
-    @Test
-    fun cancellationMarksOperationCancelledAndDeletesCredential(): Unit =
-        runBlocking {
-            OperationCredentialStoreFactory.factory = { credentials }
+                    override suspend fun delete(operationId: String) {
+                        throw IllegalStateException("Unable to remove the operation credential.")
+                    }
+                }
+            }
             val directory = createTempDirectory()
             val source = File(directory, "source.txt.aes").apply { writeText("not read after cancellation") }
             val target = File(directory, "output").apply { mkdirs() }
@@ -305,9 +294,38 @@ class CryptWorkerTest {
             try {
                 repository.createOperation(request, source.name, operationId)
                 credentials.store(operationId, PASSWORD.toCharArray())
-                assertTrue(repository.claimQueuedOperation(operationId))
-                assertTrue(repository.requestCancellation(operationId))
 
+                val result = buildDecryptWorker(operationId).doWork()
+
+                val operation = repository.getOperation(operationId)
+                assertTrue(result is ListenableWorker.Result.Failure)
+                assertEquals(OperationState.FAILED, operation?.state)
+                assertTrue(operation?.failureSummary?.isNotBlank() == true)
+            } finally {
+                credentials.delete(operationId)
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun cancellationMarksOperationCancelledAndDeletesCredential(): Unit =
+        runBlocking {
+            OperationCredentialStoreFactory.factory = {
+                object : OperationCredentialStore by credentials {
+                    override suspend fun read(operationId: String): CharArray? {
+                        assertTrue(repository.requestCancellation(operationId))
+                        throw kotlinx.coroutines.CancellationException("Cancelled during credential access")
+                    }
+                }
+            }
+            val directory = createTempDirectory()
+            val source = File(directory, "source.txt.aes").apply { writeText("not read after cancellation") }
+            val target = File(directory, "output").apply { mkdirs() }
+            val operationId = UUID.randomUUID().toString()
+            val request = decryptRequest(source, target, operationId)
+            try {
+                repository.createOperation(request, source.name, operationId)
+                credentials.store(operationId, PASSWORD.toCharArray())
                 val error = runCatching { buildDecryptWorker(operationId).doWork() }.exceptionOrNull()
 
                 assertTrue(error is kotlinx.coroutines.CancellationException)
@@ -404,19 +422,6 @@ class CryptWorkerTest {
 
         fun remove(operationId: String) {
             values.remove(operationId)?.fill('\u0000')
-        }
-    }
-
-    private class FailingDeleteCredentialStore : OperationCredentialStore {
-        override suspend fun store(
-            operationId: String,
-            credential: CharArray,
-        ) = Unit
-
-        override suspend fun read(operationId: String): CharArray? = null
-
-        override suspend fun delete(operationId: String) {
-            throw IllegalStateException("Unable to remove the operation credential.")
         }
     }
 

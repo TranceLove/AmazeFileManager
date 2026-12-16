@@ -28,6 +28,7 @@ import com.amaze.filemanager.database.models.operations.ConflictSetting
 import com.amaze.filemanager.database.models.operations.CopyRequest
 import com.amaze.filemanager.database.models.operations.DecryptRequest
 import com.amaze.filemanager.database.models.operations.EncryptRequest
+import com.amaze.filemanager.database.models.operations.ExtractPasswordFailure
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.database.models.operations.OperationProgressSampleEntity
 import com.amaze.filemanager.database.models.operations.OperationSource
@@ -188,6 +189,36 @@ class OperationRepositoryTest {
             assertEquals(true, operation?.cancellationRequested)
             assertEquals(1_000L, operation?.finishedAt)
             assertFalse(repository.claimQueuedOperation(operationId))
+        }
+
+    @Test
+    fun cachedExtractionCleanupIsPersistedAndWaitsForTerminalState() =
+        runBlocking {
+            val originalRequest =
+                ExtractRequest("/cache/archive.zip", listOf("entry.txt"), "/cache/output", true)
+            val operationId =
+                repository.createOperation(
+                    originalRequest,
+                    "archive.zip",
+                )
+
+            assertFalse(repository.requestExtractCacheCleanup(operationId))
+            assertTrue((repository.loadRequest(operationId) as ExtractRequest).deleteArchiveAfterCompletion)
+            assertTrue((repository.loadRequest(operationId) as ExtractRequest).deleteOutputAfterCompletion)
+
+            assertTrue(repository.finishOperation(operationId, OperationState.FAILED, ExtractPasswordFailure.REQUIRED))
+            val retryId =
+                repository.createOperation(
+                    repository.loadRequest(operationId) as ExtractRequest,
+                    "archive.zip",
+                    retryOfOperationId = operationId,
+                )
+            assertFalse(repository.requestExtractCacheCleanup(operationId))
+            assertTrue((repository.loadRequest(retryId) as ExtractRequest).deleteArchiveAfterCompletion)
+
+            assertTrue(repository.claimQueuedOperation(retryId))
+            assertTrue(repository.finishOperation(retryId, OperationState.SUCCEEDED))
+            assertTrue(repository.requestExtractCacheCleanup(operationId))
         }
 
     @Test

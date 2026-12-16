@@ -23,6 +23,7 @@ package com.amaze.filemanager.database
 import com.amaze.filemanager.database.models.operations.CopyRequest
 import com.amaze.filemanager.database.models.operations.DecryptRequest
 import com.amaze.filemanager.database.models.operations.EncryptRequest
+import com.amaze.filemanager.database.models.operations.ExtractPasswordFailure
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.database.models.operations.OperationEntity
 import com.amaze.filemanager.database.models.operations.OperationNotificationSequenceEntity
@@ -52,10 +53,14 @@ class OperationRepository(
         request: OperationRequest,
         displayName: String,
         operationId: String = newOperationId(),
+        retryOfOperationId: String? = null,
     ): String =
         withContext(Dispatchers.IO) {
             request.validate()
             require(displayName.isNotBlank()) { "A display name is required." }
+            require(retryOfOperationId == null || request is ExtractRequest) {
+                "Only extraction operations can retry an archive password."
+            }
             try {
                 UUID.fromString(operationId)
             } catch (exception: IllegalArgumentException) {
@@ -65,6 +70,16 @@ class OperationRepository(
             val requestJson = gson.toJson(request)
             database.runInTransaction(
                 Callable {
+                    if (retryOfOperationId != null) {
+                        check(
+                            operationDao.updateExtractPasswordFailure(
+                                retryOfOperationId,
+                                ExtractPasswordFailure.REQUIRED,
+                                ExtractPasswordFailure.retriedWith(operationId),
+                                createdAt,
+                            ) == 1,
+                        ) { "The extraction password failure has already been handled." }
+                    }
                     operationDao.initializeNotificationSequence(
                         OperationNotificationSequenceEntity(),
                     )
@@ -110,6 +125,29 @@ class OperationRepository(
             operationId
         }
 
+    suspend fun dismissExtractPasswordFailure(operationId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            operationDao.updateExtractPasswordFailure(
+                operationId,
+                ExtractPasswordFailure.REQUIRED,
+                ExtractPasswordFailure.DISMISSED,
+                now(),
+            ) == 1
+        }
+
+    suspend fun restoreExtractPasswordFailure(
+        operationId: String,
+        retryOperationId: String,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            operationDao.updateExtractPasswordFailure(
+                operationId,
+                ExtractPasswordFailure.retriedWith(retryOperationId),
+                ExtractPasswordFailure.REQUIRED,
+                now(),
+            ) == 1
+        }
+
     suspend fun loadRequest(operationId: String): OperationRequest? =
         withContext(Dispatchers.IO) {
             val operation = operationDao.getOperation(operationId) ?: return@withContext null
@@ -120,6 +158,40 @@ class OperationRepository(
     suspend fun getOperation(operationId: String): OperationEntity? =
         withContext(Dispatchers.IO) {
             operationDao.getOperation(operationId)
+        }
+
+    suspend fun requestExtractCacheCleanup(operationId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            database.runInTransaction(
+                Callable {
+                    fun markForCleanup(id: String): OperationEntity? {
+                        val operation = operationDao.getOperation(id) ?: return null
+                        val storedRequest = operationDao.getRequest(id) ?: return null
+                        val request = decodeRequest(operation.type, storedRequest.payloadJson) as? ExtractRequest ?: return null
+                        check(
+                            operationDao.updateRequestPayload(
+                                id,
+                                gson.toJson(
+                                    request.copy(
+                                        deleteArchiveAfterCompletion = true,
+                                        deleteOutputAfterCompletion = true,
+                                    ),
+                                ),
+                            ) == 1,
+                        ) { "Unable to request temporary extraction cleanup." }
+                        return operation
+                    }
+
+                    var operation = markForCleanup(operationId) ?: return@Callable false
+                    val visited = mutableSetOf(operationId)
+                    while (true) {
+                        val retryId = ExtractPasswordFailure.retryOperationId(operation.failureCode) ?: break
+                        if (!visited.add(retryId)) break
+                        operation = markForCleanup(retryId) ?: break
+                    }
+                    operation.state.isTerminal && operation.failureCode != ExtractPasswordFailure.REQUIRED
+                },
+            )
         }
 
     suspend fun isCancellationRequested(operationId: String): Boolean =

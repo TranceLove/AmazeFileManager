@@ -1003,7 +1003,7 @@ public class GeneralDialogCreation {
         null);
   }
 
-  public static void showPasswordDialog(
+  public static MaterialDialog showPasswordDialog(
       @NonNull Context c,
       @NonNull final MainActivity main,
       @NonNull AppTheme appTheme,
@@ -1052,6 +1052,7 @@ public class GeneralDialogCreation {
           }
           return new WarnableTextInputValidator.ReturnState();
         });
+    return dialog;
   }
 
   public static void showSMBHelpDialog(Context m, int accentColor) {

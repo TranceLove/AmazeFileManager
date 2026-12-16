@@ -48,6 +48,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 
@@ -83,26 +84,32 @@ abstract class CryptWorker(
         var cryptResult: CryptOperationResult? = null
         var executionFailure: Exception? = null
         var wasCancelled = false
+        var claimed = false
 
         try {
             operation =
                 repository.getOperation(operationId)
                     ?: throw IllegalStateException("Crypto operation record is missing.")
+            check(operation.type == operationType) { "Crypto operation type does not match its Worker." }
+            val acquired =
+                withContext(NonCancellable) {
+                    repository.claimQueuedOperation(operationId).also { claimed = it }
+                }
+            if (!acquired) {
+                log.warn("Crypto operation {} is no longer queued", operationId)
+                return Result.failure()
+            }
+            currentCoroutineContext().ensureActive()
             request =
                 repository.loadRequest(operationId)
                     ?: throw IllegalStateException("Stored crypto request is missing.")
-            check(operation.type == operationType && request.type == operationType) {
-                "Crypto operation type does not match its Worker."
-            }
+            check(request.type == operationType) { "Crypto request type does not match its Worker." }
             request.validate()
             check(request.credentialReference() == null || request.credentialReference() == operationId) {
                 "Stored crypto credential reference does not match its operation."
             }
-            if (operation.state == OperationState.CANCELLED || operation.cancellationRequested) {
+            if (repository.isCancellationRequested(operationId)) {
                 throw CancellationException("Crypto operation was cancelled before it started.")
-            }
-            check(repository.claimQueuedOperation(operationId)) {
-                "Crypto operation is no longer queued."
             }
 
             val notificationController = OperationNotificationController(applicationContext, operation)
@@ -144,18 +151,26 @@ abstract class CryptWorker(
             executionFailure = exception
         } finally {
             credential?.fill('\u0000')
-            try {
-                withContext(NonCancellable) {
-                    credentialStore.delete(operationId)
-                }
-            } catch (exception: Exception) {
-                if (executionFailure == null) {
-                    executionFailure = exception
-                } else {
-                    executionFailure?.addSuppressed(exception)
+            if (claimed) {
+                try {
+                    withContext(NonCancellable) {
+                        credentialStore.delete(operationId)
+                    }
+                } catch (exception: Exception) {
+                    if (executionFailure == null) {
+                        executionFailure = exception
+                    } else {
+                        executionFailure?.addSuppressed(exception)
+                    }
                 }
             }
             progressReporter?.stopMonitoring()
+        }
+
+        if (!claimed) {
+            if (wasCancelled) throw CancellationException("Crypto work was cancelled before claiming its operation.")
+            log.error("Unable to claim crypto operation {} ({})", operationId, executionFailure?.javaClass?.simpleName)
+            return Result.failure()
         }
 
         if (wasCancelled && executionFailure == null) {

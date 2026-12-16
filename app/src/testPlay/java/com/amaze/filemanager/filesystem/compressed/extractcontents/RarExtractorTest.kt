@@ -23,7 +23,7 @@ package com.amaze.filemanager.filesystem.compressed.extractcontents
 import android.content.Context
 import android.os.Environment
 import androidx.test.core.app.ApplicationProvider
-import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil
+import com.amaze.filemanager.asynchronous.TestUpdatePosition
 import com.amaze.filemanager.filesystem.compressed.extractcontents.helpers.RarExtractor
 import com.github.junrar.Archive
 import org.junit.Assert.assertEquals
@@ -98,7 +98,7 @@ class RarExtractorTest : AbstractArchiveExtractorTest() {
 
                     override fun onFinish() = Unit
                 },
-                ServiceWatcherUtil.UPDATE_POSITION,
+                TestUpdatePosition.NO_OP,
             )
         val verify =
             RarExtractor::class.java.getDeclaredMethod(
@@ -152,7 +152,7 @@ class RarExtractorTest : AbstractArchiveExtractorTest() {
 
                     override fun onFinish() = Unit
                 },
-                ServiceWatcherUtil.UPDATE_POSITION,
+                TestUpdatePosition.NO_OP,
             )
 
         // Extraction must succeed — path-traversal entries are quarantined, not thrown

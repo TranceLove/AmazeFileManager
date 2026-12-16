@@ -25,20 +25,30 @@ import android.os.SystemClock
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.asynchronous.work.OperationNotificationController
 import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.database.models.operations.OperationState
+import com.amaze.filemanager.test.StoragePermissionHelper
 import com.amaze.filemanager.ui.activities.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 class ExtractProcessViewerInstrumentedTest {
+    @Before
+    fun grantManageStoragePermission() {
+        StoragePermissionHelper.grantManageStoragePermission()
+    }
+
     @Test
     fun extractionOperationShowsProgressAndFailureAfterRecreation(): Unit =
         runBlocking {
@@ -78,6 +88,53 @@ class ExtractProcessViewerInstrumentedTest {
                         "DELETE FROM file_operations WHERE operation_id = ?",
                         arrayOf(operationId),
                     )
+                }
+            }
+        }
+
+    @Test
+    fun processViewerCancelsOnlySelectedExtractionOperation(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<AppConfig>()
+            val repository = OperationRepository(app.operationDatabase)
+            val operationId =
+                repository.createOperation(
+                    ExtractRequest("/test/archive.zip", emptyList(), "/test/output", true),
+                    "archive.zip",
+                )
+            val unrelatedOperationId =
+                repository.createOperation(
+                    ExtractRequest("/test/other.zip", emptyList(), "/test/output", true),
+                    "other.zip",
+                )
+            try {
+                assertTrue(repository.claimQueuedOperation(operationId))
+                assertTrue(repository.claimQueuedOperation(unrelatedOperationId))
+                val intent =
+                    Intent(app, MainActivity::class.java)
+                        .putExtra(MainActivity.KEY_INTENT_PROCESS_VIEWER, true)
+                        .putExtra(OperationNotificationController.EXTRA_OPERATION_ID, operationId)
+                ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+                    waitForText(scenario, R.id.text_view_progress_type, app.getString(R.string.extracting))
+                    onView(withId(R.id.delete_button)).perform(click())
+                    val deadline = SystemClock.uptimeMillis() + TIMEOUT_MILLIS
+                    while (SystemClock.uptimeMillis() < deadline) {
+                        if (repository.getOperation(operationId)?.cancellationRequested == true) {
+                            assertTrue(repository.getOperation(unrelatedOperationId)?.cancellationRequested == false)
+                            return@use
+                        }
+                        SystemClock.sleep(POLL_MILLIS)
+                    }
+                    throw AssertionError("Cancellation was not requested for the selected extraction.")
+                }
+            } finally {
+                withContext(Dispatchers.IO) {
+                    listOf(operationId, unrelatedOperationId).forEach { id ->
+                        app.operationDatabase.openHelper.writableDatabase.execSQL(
+                            "DELETE FROM file_operations WHERE operation_id = ?",
+                            arrayOf(id),
+                        )
+                    }
                 }
             }
         }

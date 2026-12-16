@@ -20,17 +20,15 @@
 
 package com.amaze.filemanager.ui.fragments
 
-import android.content.ComponentName
 import android.content.ContentResolver
-import android.content.Intent
-import android.content.ServiceConnection
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build.VERSION.SDK_INT
 import android.os.Build.VERSION_CODES.KITKAT
 import android.os.Build.VERSION_CODES.LOLLIPOP
 import android.os.Bundle
-import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.view.ActionMode
@@ -60,7 +58,11 @@ import com.amaze.filemanager.adapters.CompressedExplorerAdapter
 import com.amaze.filemanager.adapters.data.CompressedObjectParcelable
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.asynchronous.asynctasks.DeleteTask
-import com.amaze.filemanager.asynchronous.services.ExtractService
+import com.amaze.filemanager.database.OperationRepository
+import com.amaze.filemanager.database.models.operations.ExtractPasswordFailure
+import com.amaze.filemanager.database.models.operations.ExtractRequest
+import com.amaze.filemanager.database.models.operations.OperationEntity
+import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.databinding.ActionmodeBinding
 import com.amaze.filemanager.databinding.MainFragBinding
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode
@@ -84,7 +86,12 @@ import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.appbar.AppBarLayout.OnOffsetChangedListener
 import io.reactivex.Flowable
 import io.reactivex.android.schedulers.AndroidSchedulers
+import io.reactivex.disposables.Disposable
 import io.reactivex.schedulers.Schedulers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.apache.commons.compress.PasswordRequiredException
 import java.io.File
 import java.io.FileOutputStream
@@ -146,6 +153,9 @@ class CompressedExplorerFragment : Fragment(), BottomBarButtonPath {
     private var file = 0
     private var folder = 0
     private var isCachedCompressedFile = false
+    private var operationSubscription: Disposable? = null
+    private val pendingOpenOperations = linkedMapOf<String, String>()
+    private val pendingExtractionOperations = linkedSetOf<String>()
     private val offsetListenerForToolbar =
         OnOffsetChangedListener { appBarLayout: AppBarLayout?, verticalOffset: Int ->
             fastScroller.updateHandlePosition(verticalOffset, 112)
@@ -359,13 +369,24 @@ class CompressedExplorerFragment : Fragment(), BottomBarButtonPath {
         outState.putString(KEY_URI, compressedFile.path)
         outState.putParcelableArrayList(KEY_CACHE_FILES, files)
         outState.putBoolean(KEY_OPEN, isOpen)
+        outState.putStringArrayList(KEY_PENDING_OPEN_IDS, ArrayList(pendingOpenOperations.keys))
+        outState.putStringArrayList(KEY_PENDING_OPEN_PATHS, ArrayList(pendingOpenOperations.values))
+        outState.putStringArrayList(KEY_PENDING_EXTRACTION_IDS, ArrayList(pendingExtractionOperations))
+        outState.putBoolean(KEY_CACHED_ARCHIVE, isCachedCompressedFile)
     }
 
     private fun onRestoreInstanceState(savedInstanceState: Bundle?) {
         savedInstanceState?.let { bundle ->
             prepareCompressedFile(bundle.getString(KEY_URI)!!)
+            isCachedCompressedFile = bundle.getBoolean(KEY_CACHED_ARCHIVE)
             files = bundle.getParcelableArrayList(KEY_CACHE_FILES)
             isOpen = bundle.getBoolean(KEY_OPEN)
+            val operationIds = bundle.getStringArrayList(KEY_PENDING_OPEN_IDS).orEmpty()
+            val outputPaths = bundle.getStringArrayList(KEY_PENDING_OPEN_PATHS).orEmpty()
+            pendingOpenOperations.clear()
+            operationIds.zip(outputPaths).forEach { (id, path) -> pendingOpenOperations[id] = path }
+            pendingExtractionOperations.clear()
+            pendingExtractionOperations.addAll(bundle.getStringArrayList(KEY_PENDING_EXTRACTION_IDS).orEmpty())
             relativeDirectory = bundle.getString(KEY_PATH, "")
             compressedFile.let {
                 val decompressor = CompressedHelper.getCompressorInstance(requireContext(), it)
@@ -512,7 +533,9 @@ class CompressedExplorerFragment : Fragment(), BottomBarButtonPath {
                                         .value!![it.checkedItemPositions[i]].path
                                 i++
                             }
-                            decompressor.decompress(compressedFile.path, dirs)
+                            decompressor.decompress(compressedFile.path, dirs) { operationId ->
+                                trackExtraction(operationId)
+                            }
                             mode.finish()
                             return true
                         }
@@ -556,53 +579,136 @@ class CompressedExplorerFragment : Fragment(), BottomBarButtonPath {
 
         // needed to remove any extracted file from cache, when onResume was not called
         // in case of opening any unknown file inside the zip
-        if (true == files?.isNotEmpty() && true == files?.get(0)?.exists()) {
+        if (pendingExtractionOperations.isEmpty() && true == files?.isNotEmpty() && true == files?.get(0)?.exists()) {
             DeleteTask(requireActivity(), this).execute(files)
         }
-        if (isCachedCompressedFile) {
+        if (isCachedCompressedFile && pendingExtractionOperations.isEmpty()) {
             compressedFile.delete()
         }
+        operationSubscription?.dispose()
+        operationSubscription = null
     }
 
     override fun onResume() {
         super.onResume()
         requireMainActivity().hideFab()
-        val intent = Intent(activity, ExtractService::class.java)
-        requireActivity().bindService(intent, mServiceConnection, 0)
+        observePendingExtractions()
     }
 
     override fun onPause() {
+        operationSubscription?.dispose()
+        operationSubscription = null
         super.onPause()
-        requireActivity().unbindService(mServiceConnection)
     }
 
-    private val mServiceConnection: ServiceConnection =
-        object : ServiceConnection {
-            override fun onServiceConnected(
-                name: ComponentName,
-                service: IBinder,
-            ) = Unit
+    private fun observePendingExtractions() {
+        if (operationSubscription != null || pendingExtractionOperations.isEmpty()) return
+        val repository = OperationRepository((requireActivity().application as AppConfig).operationDatabase)
+        operationSubscription =
+            repository
+                .observeProcessOperations(0)
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(
+                    { operations -> handlePendingExtractions(operations) },
+                    { error -> Log.e(TAG, "Unable to observe selected archive extraction", error) },
+                )
+    }
 
-            override fun onServiceDisconnected(name: ComponentName) {
-                // open file if pending
-                if (isOpen) {
-                    files?.let { cachedFiles ->
-                        // open most recent entry added to files to be deleted from cache
-                        val cacheFile = File(cachedFiles[cachedFiles.size - 1].path)
-                        if (cacheFile.exists()) {
-                            FileUtils.openFile(
-                                cacheFile,
-                                requireMainActivity(),
-                                requireMainActivity().prefs,
-                            )
-                        }
-                        // reset the flag and cache file, as it's root is already in the list for deletion
-                        isOpen = false
-                        cachedFiles.removeAt(cachedFiles.size - 1)
+    private fun handlePendingExtractions(operations: List<OperationEntity>) {
+        val byId = operations.associateBy(OperationEntity::operationId)
+        pendingExtractionOperations.toList().forEach { operationId ->
+            val operation = byId[operationId] ?: return@forEach
+            val retryOperationId = ExtractPasswordFailure.retryOperationId(operation.failureCode)
+            if (retryOperationId != null) {
+                pendingExtractionOperations.remove(operationId)
+                pendingExtractionOperations.add(retryOperationId)
+                pendingOpenOperations.remove(operationId)?.let { pendingOpenOperations[retryOperationId] = it }
+            } else if (operation.state == OperationState.SUCCEEDED) {
+                pendingOpenOperations.remove(operationId)?.let { outputPath ->
+                    val output = File(outputPath)
+                    if (output.exists()) {
+                        FileUtils.openFile(output, requireMainActivity(), requireMainActivity().prefs)
+                        files?.removeAll { it.path == outputPath }
                     }
                 }
+                pendingExtractionOperations.remove(operationId)
+            } else if (
+                operation.state.isTerminal &&
+                operation.failureCode != ExtractPasswordFailure.REQUIRED
+            ) {
+                pendingOpenOperations.remove(operationId)
+                    ?.let { File(it).delete() }
+                pendingExtractionOperations.remove(operationId)
             }
         }
+        isOpen = pendingOpenOperations.isNotEmpty()
+    }
+
+    fun trackOpenExtraction(
+        operationId: String,
+        outputPath: String,
+    ) {
+        Handler(Looper.getMainLooper()).post {
+            pendingExtractionOperations.add(operationId)
+            pendingOpenOperations[operationId] = outputPath
+            isOpen = true
+            trackExtractionOnMain(operationId)
+        }
+    }
+
+    fun trackExtraction(operationId: String) {
+        Handler(Looper.getMainLooper()).post {
+            pendingExtractionOperations.add(operationId)
+            trackExtractionOnMain(operationId)
+        }
+    }
+
+    private fun trackExtractionOnMain(operationId: String) {
+        if (isRemoving && activity?.isChangingConfigurations != true) {
+            requestCacheCleanup(operationId)
+        } else {
+            observePendingExtractions()
+        }
+    }
+
+    override fun onDestroy() {
+        if (isRemoving && activity?.isChangingConfigurations != true) {
+            pendingExtractionOperations.forEach(::requestCacheCleanup)
+        }
+        super.onDestroy()
+    }
+
+    private fun requestCacheCleanup(operationId: String) {
+        val repository = OperationRepository((requireActivity().application as AppConfig).operationDatabase)
+        cleanupScope.launch {
+            try {
+                if (repository.requestExtractCacheCleanup(operationId)) {
+                    val request = repository.loadRequest(operationId) as? ExtractRequest
+                    if (request != null) {
+                        check(!File(request.archivePath).exists() || File(request.archivePath).delete()) {
+                            "Unable to remove the temporary archive."
+                        }
+                        check(!File(request.outputDirectory).exists() || File(request.outputDirectory).deleteRecursively()) {
+                            "Unable to remove temporary extraction output."
+                        }
+                    }
+                }
+            } catch (exception: Exception) {
+                Log.e(TAG, "Unable to request temporary extraction cleanup", exception)
+            }
+        }
+    }
+
+    fun extractAndOpen(
+        destination: String,
+        entry: String,
+        outputPath: String,
+    ) {
+        decompressor.decompress(destination, arrayOf(entry)) { operationId ->
+            trackOpenExtraction(operationId, outputPath)
+        }
+    }
 
     override fun changePath(path: String) {
         var folder = path
@@ -790,9 +896,14 @@ class CompressedExplorerFragment : Fragment(), BottomBarButtonPath {
     companion object {
         const val KEY_PATH = "path"
         private const val KEY_CACHE_FILES = "cache_files"
+        private const val KEY_PENDING_OPEN_IDS = "pending_open_ids"
+        private const val KEY_PENDING_OPEN_PATHS = "pending_open_paths"
+        private const val KEY_PENDING_EXTRACTION_IDS = "pending_extraction_ids"
+        private const val KEY_CACHED_ARCHIVE = "cached_archive"
         private const val KEY_URI = "uri"
         private const val KEY_ELEMENTS = "elements"
         private const val KEY_OPEN = "is_open"
         private val TAG = CompressedExplorerFragment::class.java.simpleName
+        private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

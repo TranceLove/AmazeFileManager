@@ -62,7 +62,7 @@ class ExtractOperationScheduler(
             val request =
                 repository.loadRequest(failedOperationId) as? ExtractRequest
                     ?: error("The failed extraction request is unavailable.")
-            return enqueue(request, credential, operation.displayName)
+            return enqueue(request, credential, operation.displayName, failedOperationId)
         } finally {
             credential.fill('\u0000')
         }
@@ -72,14 +72,25 @@ class ExtractOperationScheduler(
         request: ExtractRequest,
         credential: CharArray?,
         displayName: String,
+    ): String = enqueue(request, credential, displayName, null)
+
+    private suspend fun enqueue(
+        request: ExtractRequest,
+        credential: CharArray?,
+        displayName: String,
+        retryOfOperationId: String?,
     ): String {
         val operationId = UUID.randomUUID().toString()
         try {
             currentCoroutineContext().ensureActive()
             return withContext(NonCancellable) {
-                val storedRequest = request.copy(credentialReference = credential?.let { operationId })
+                val storedRequest =
+                    request.copy(
+                        credentialReference = credential?.let { operationId },
+                        retryingAfterPasswordFailure = retryOfOperationId != null,
+                    )
                 storedRequest.validate()
-                repository.createOperation(storedRequest, displayName, operationId)
+                repository.createOperation(storedRequest, displayName, operationId, retryOfOperationId)
                 try {
                     if (credential != null) credentialStore.store(operationId, credential)
                     if (repository.getOperation(operationId)?.state == OperationState.CANCELLED) {
@@ -104,12 +115,22 @@ class ExtractOperationScheduler(
                     } catch (cleanupException: Exception) {
                         exception.addSuppressed(cleanupException)
                     }
-                    repository.finishOperation(
-                        operationId,
-                        OperationState.FAILED,
-                        failureCode = FAILURE_CODE_ENQUEUE,
-                        failureSummary = "Unable to schedule archive extraction.",
-                    )
+                    val markedFailed =
+                        repository.finishOperation(
+                            operationId,
+                            OperationState.FAILED,
+                            failureCode = FAILURE_CODE_ENQUEUE,
+                            failureSummary = "Unable to schedule archive extraction.",
+                        )
+                    if (retryOfOperationId != null && markedFailed) {
+                        try {
+                            check(repository.restoreExtractPasswordFailure(retryOfOperationId, operationId)) {
+                                "Unable to restore the extraction password prompt."
+                            }
+                        } catch (restoreException: Exception) {
+                            exception.addSuppressed(restoreException)
+                        }
+                    }
                     throw exception
                 }
                 operationId

@@ -44,7 +44,6 @@ import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
-import com.amaze.filemanager.asynchronous.services.AbstractProgressiveService.getPendingIntentFlag
 import com.amaze.filemanager.asynchronous.services.ftp.FtpServerSslKeyStoreProvider.FTPS_CERT_ALIAS
 import com.amaze.filemanager.filesystem.ftpserver.AndroidFileSystemFactory
 import com.amaze.filemanager.filesystem.ftpserver.RootFileSystemFactory
@@ -53,6 +52,7 @@ import com.amaze.filemanager.ui.notifications.FtpNotification
 import com.amaze.filemanager.ui.notifications.NotificationConstants
 import com.amaze.filemanager.utils.ObtainableServiceBinder
 import com.amaze.filemanager.utils.PasswordUtil
+import com.amaze.filemanager.utils.PendingIntentUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -294,7 +294,7 @@ class FtpService : Service(), Runnable {
     override fun onTaskRemoved(rootIntent: Intent) {
         super.onTaskRemoved(rootIntent)
         val restartService = Intent(applicationContext, this.javaClass).setPackage(packageName)
-        val flag = getPendingIntentFlag(FLAG_ONE_SHOT)
+        val flag = PendingIntentUtils.getPendingIntentFlag(FLAG_ONE_SHOT)
         val restartServicePI =
             PendingIntent.getService(
                 applicationContext,

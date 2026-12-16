@@ -279,10 +279,6 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
-        <service android:name=".asynchronous.services.ExtractService"
-            android:label="Extracting"
-            android:foregroundServiceType="dataSync" />
-
         <service
             android:name=".asynchronous.services.ftp.FtpService"
             android:enabled="true"

@@ -81,6 +81,7 @@ import com.amaze.filemanager.asynchronous.SaveOnDataUtilsChange;
 import com.amaze.filemanager.asynchronous.asynctasks.CloudLoaderAsyncTask;
 import com.amaze.filemanager.asynchronous.asynctasks.DeleteTask;
 import com.amaze.filemanager.asynchronous.work.CopyOperationScheduler;
+import com.amaze.filemanager.asynchronous.work.ExtractPasswordPromptController;
 import com.amaze.filemanager.asynchronous.work.OperationNotificationController;
 import com.amaze.filemanager.database.CloudContract;
 import com.amaze.filemanager.database.CloudHandler;
@@ -252,6 +253,7 @@ public class MainActivity extends PermissionsActivity
   public ArrayList<String> oppatheList;
 
   private boolean hadStoragePermission;
+  private ExtractPasswordPromptController extractPasswordPromptController;
 
   // This holds the Uris to be written at initFabToSave()
   private List<Uri> urisToBeSaved;
@@ -367,6 +369,7 @@ public class MainActivity extends PermissionsActivity
     dataUtils.registerOnDataChangedListener(new SaveOnDataUtilsChange(drawer));
 
     AppConfig.getInstance().setMainActivityContext(this);
+    extractPasswordPromptController = new ExtractPasswordPromptController(this);
 
     initialiseViews();
     utilsHandler = AppConfig.getInstance().getUtilsHandler();
@@ -1398,6 +1401,7 @@ public class MainActivity extends PermissionsActivity
 
   @Override
   protected void onPause() {
+    extractPasswordPromptController.stop();
     super.onPause();
     unregisterReceiver(mainActivityHelper.mNotificationReceiver);
     unregisterReceiver(receiver2);
@@ -1416,6 +1420,7 @@ public class MainActivity extends PermissionsActivity
   @Override
   public void onResume() {
     super.onResume();
+    extractPasswordPromptController.start();
     if (materialDialog != null && !materialDialog.isShowing()) {
       materialDialog.show();
       materialDialog = null;

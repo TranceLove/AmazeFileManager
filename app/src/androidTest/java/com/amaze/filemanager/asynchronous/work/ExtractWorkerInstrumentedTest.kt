@@ -29,9 +29,11 @@ import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.database.models.operations.OperationState
+import com.amaze.filemanager.filesystem.compressed.CompressedHelper
 import com.amaze.filemanager.utils.security.KeystoreOperationCredentialStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -44,7 +46,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class ExtractWorkerInstrumentedTest {
     @Test
@@ -121,6 +126,50 @@ class ExtractWorkerInstrumentedTest {
                         app.operationDatabase.openHelper.writableDatabase.execSQL(
                             "DELETE FROM file_operations WHERE operation_id = ?",
                             arrayOf(id),
+                        )
+                    }
+                }
+                assertTrue(directory.deleteRecursively())
+            }
+        }
+
+    @Test
+    fun selectedEntryExtractionRunsAsForegroundWork(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<AppConfig>()
+            val repository = OperationRepository(app.operationDatabase)
+            val directory = File(app.cacheDir, "extract-selected-test-${System.nanoTime()}").apply { mkdirs() }
+            val archive = File(directory, "selected.zip")
+            try {
+                ZipOutputStream(FileOutputStream(archive)).use { zip ->
+                    listOf("selected.txt", "not-selected.txt").forEach { name ->
+                        zip.putNextEntry(ZipEntry(name))
+                        zip.write(name.toByteArray())
+                        zip.closeEntry()
+                    }
+                }
+                val decompressor = requireNotNull(CompressedHelper.getCompressorInstance(app, archive))
+                val scheduled = CompletableDeferred<String>()
+                decompressor.decompress(archive.absolutePath, arrayOf("selected.txt")) { operationId ->
+                    scheduled.complete(operationId)
+                }
+
+                val operationId = withTimeout(TIMEOUT_MILLIS) { scheduled.await() }
+                withTimeout(TIMEOUT_MILLIS) {
+                    while (repository.getOperation(operationId)?.state?.isTerminal != true) delay(50)
+                }
+                val output = File(directory, CompressedHelper.getFileName(archive.name))
+                assertEquals(OperationState.SUCCEEDED, repository.getOperation(operationId)?.state)
+                assertTrue(File(output, "selected.txt").isFile)
+                assertTrue(!File(output, "not-selected.txt").exists())
+            } finally {
+                val operations = repository.observeProcessOperations(0).firstOrError().blockingGet()
+                operations.filter { it.displayName == archive.name }.forEach { operation ->
+                    app.getSystemService(NotificationManager::class.java).cancel(operation.notificationId)
+                    withContext(Dispatchers.IO) {
+                        app.operationDatabase.openHelper.writableDatabase.execSQL(
+                            "DELETE FROM file_operations WHERE operation_id = ?",
+                            arrayOf(operation.operationId),
                         )
                     }
                 }

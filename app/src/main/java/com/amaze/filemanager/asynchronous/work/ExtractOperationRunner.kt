@@ -21,12 +21,11 @@
 package com.amaze.filemanager.asynchronous.work
 
 import android.content.Context
-import android.os.SystemClock
 import com.amaze.filemanager.database.models.operations.ExtractRequest
 import com.amaze.filemanager.fileoperations.utils.UpdatePosition
 import com.amaze.filemanager.filesystem.compressed.CompressedHelper
 import com.amaze.filemanager.filesystem.compressed.extractcontents.Extractor
-import kotlinx.coroutines.CancellationException
+import com.amaze.filemanager.filesystem.compressed.extractcontents.helpers.SevenZipExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -36,19 +35,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.tukaani.xz.CorruptedInputException
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
-
-fun interface LegacyExtractProgressCallback {
-    fun onProgress(progress: OperationProgress)
-}
-
-fun interface LegacyExtractCancellationCallback {
-    fun isCancellationRequested(): Boolean
-}
 
 class ExtractOperationRunner(
     context: Context,
@@ -68,7 +59,6 @@ class ExtractOperationRunner(
     suspend fun run(
         request: ExtractRequest,
         credential: CharArray? = null,
-        useLegacyPasswordCache: Boolean = false,
     ): ExtractOperationResult? =
         coroutineScope {
             request.validate()
@@ -166,14 +156,19 @@ class ExtractOperationRunner(
                         updatePosition,
                     ) ?: return@coroutineScope null
 
-                if (!useLegacyPasswordCache) {
-                    extractor.setOperationPassword(credential)
-                }
+                extractor.setOperationPassword(credential)
                 withContext(Dispatchers.IO) {
-                    if (request.selectedEntries.isEmpty()) {
-                        extractor.extractEverything()
-                    } else {
-                        extractor.extractFiles(request.selectedEntries.toTypedArray())
+                    try {
+                        if (request.selectedEntries.isEmpty()) {
+                            extractor.extractEverything()
+                        } else {
+                            extractor.extractFiles(request.selectedEntries.toTypedArray())
+                        }
+                    } catch (exception: CorruptedInputException) {
+                        if (extractor is SevenZipExtractor && credential != null) {
+                            throw SevenZipPasswordOrCorruptionException(exception)
+                        }
+                        throw exception
                     }
                 }
                 cancellationChecker.throwIfCancellationRequested()
@@ -193,60 +188,13 @@ class ExtractOperationRunner(
 
     companion object {
         private const val CANCELLATION_POLL_MILLIS = 250L
-        private const val LEGACY_REPORT_INTERVAL_MILLIS = 1_000L
-
-        @JvmStatic
-        @Throws(IOException::class)
-        fun runLegacy(
-            context: Context,
-            request: ExtractRequest,
-            progressCallback: LegacyExtractProgressCallback,
-            cancellationCallback: LegacyExtractCancellationCallback,
-        ): ExtractOperationResult? {
-            var lastReportedAt = 0L
-            var hasReported = false
-            val reporter =
-                object : OperationProgressReporter {
-                    override suspend fun report(
-                        progress: OperationProgress,
-                        finalUpdate: Boolean,
-                    ) {
-                        val now = SystemClock.elapsedRealtime()
-                        if (
-                            finalUpdate ||
-                            !hasReported ||
-                            now - lastReportedAt >= LEGACY_REPORT_INTERVAL_MILLIS
-                        ) {
-                            progressCallback.onProgress(progress)
-                            lastReportedAt = now
-                            hasReported = true
-                        }
-                    }
-
-                    override suspend fun markStalled() = Unit
-
-                    override suspend fun markResumed() = Unit
-
-                    override fun stopMonitoring() = Unit
-                }
-            val cancellationChecker =
-                object : OperationCancellationChecker {
-                    override suspend fun isCancellationRequested(): Boolean = cancellationCallback.isCancellationRequested()
-
-                    override suspend fun throwIfCancellationRequested() {
-                        if (isCancellationRequested()) {
-                            throw CancellationException("Archive extraction was cancelled.")
-                        }
-                    }
-                }
-            return runBlocking {
-                ExtractOperationRunner(context, reporter, cancellationChecker)
-                    .run(request, useLegacyPasswordCache = true)
-            }
-        }
     }
 }
 
 data class ExtractOperationResult(
     val invalidArchiveEntries: List<String>,
 )
+
+class SevenZipPasswordOrCorruptionException(
+    cause: CorruptedInputException,
+) : IOException(cause)

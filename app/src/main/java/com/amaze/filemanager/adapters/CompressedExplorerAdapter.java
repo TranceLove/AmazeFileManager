@@ -335,9 +335,10 @@ public class CompressedExplorerAdapter extends RecyclerView.Adapter<CompressedIt
                         compressedExplorerFragment.getContext().getString(R.string.please_wait),
                         Toast.LENGTH_SHORT)
                     .show();
-                decompressor.decompress(
+                compressedExplorerFragment.extractAndOpen(
                     compressedExplorerFragment.getActivity().getExternalCacheDir().getPath(),
-                    new String[] {rowItem.path});
+                    rowItem.path,
+                    file.getPath());
               }
             }
           }
