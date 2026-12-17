@@ -27,7 +27,9 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.matcher.ViewMatchers.withId
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import com.amaze.filemanager.R
 import com.amaze.filemanager.application.AppConfig
 import com.amaze.filemanager.asynchronous.work.OperationNotificationController
@@ -99,6 +101,7 @@ class ExtractProcessViewerInstrumentedTest {
         runBlocking {
             val app = ApplicationProvider.getApplicationContext<AppConfig>()
             val repository = OperationRepository(app.operationDatabase)
+            val unrelatedName = "other-${java.util.UUID.randomUUID()}.zip"
             val operationId =
                 repository.createOperation(
                     ExtractRequest("/test/archive.zip", emptyList(), "/test/output", true),
@@ -107,7 +110,7 @@ class ExtractProcessViewerInstrumentedTest {
             val unrelatedOperationId =
                 repository.createOperation(
                     ExtractRequest("/test/other.zip", emptyList(), "/test/output", true),
-                    "other.zip",
+                    unrelatedName,
                 )
             try {
                 val workId = java.util.UUID.randomUUID().toString()
@@ -122,16 +125,17 @@ class ExtractProcessViewerInstrumentedTest {
                         .putExtra(OperationNotificationController.EXTRA_OPERATION_ID, operationId)
                 ActivityScenario.launch<MainActivity>(intent).use { scenario ->
                     waitForText(scenario, R.id.text_view_progress_type, app.getString(R.string.extracting))
-                    onView(withId(R.id.delete_button)).perform(click())
-                    val deadline = SystemClock.uptimeMillis() + TIMEOUT_MILLIS
-                    while (SystemClock.uptimeMillis() < deadline) {
-                        if (repository.getOperation(operationId)?.cancellationRequested == true) {
-                            assertTrue(repository.getOperation(unrelatedOperationId)?.cancellationRequested == false)
-                            return@use
-                        }
-                        SystemClock.sleep(POLL_MILLIS)
-                    }
-                    throw AssertionError("Cancellation was not requested for the selected extraction.")
+                    onView(withId(R.id.delete_button)).perform(scrollTo(), click())
+                    waitForCancellation(repository, operationId)
+                    assertTrue(repository.getOperation(unrelatedOperationId)?.cancellationRequested == false)
+
+                    onView(withId(R.id.operation_selector)).perform(scrollTo(), click())
+                    onView(withText("$unrelatedName - ${app.getString(R.string.extracting)}")).perform(click())
+                    waitForText(scenario, R.id.text_view_progress_file_name, unrelatedName)
+                    scenario.recreate()
+                    waitForText(scenario, R.id.text_view_progress_file_name, unrelatedName)
+                    onView(withId(R.id.delete_button)).perform(scrollTo(), click())
+                    waitForCancellation(repository, unrelatedOperationId)
                 }
             } finally {
                 withContext(Dispatchers.IO) {
@@ -144,6 +148,18 @@ class ExtractProcessViewerInstrumentedTest {
                 }
             }
         }
+
+    private suspend fun waitForCancellation(
+        repository: OperationRepository,
+        operationId: String,
+    ) {
+        val deadline = SystemClock.uptimeMillis() + TIMEOUT_MILLIS
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (repository.getOperation(operationId)?.cancellationRequested == true) return
+            SystemClock.sleep(POLL_MILLIS)
+        }
+        throw AssertionError("Cancellation was not requested for the selected extraction.")
+    }
 
     private fun waitForText(
         scenario: ActivityScenario<MainActivity>,

@@ -21,6 +21,8 @@
 package com.amaze.filemanager.asynchronous.work
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.work.WorkInfo
@@ -33,6 +35,7 @@ import com.amaze.filemanager.database.models.operations.OperationType
 import io.reactivex.android.schedulers.AndroidSchedulers
 import io.reactivex.disposables.Disposable
 import io.reactivex.schedulers.Schedulers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -52,13 +55,17 @@ class OperationReconciler
     ) {
         private val applicationContext = context.applicationContext
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val mainHandler = Handler(Looper.getMainLooper())
         private val workInfoObservers =
             mutableMapOf<String, Pair<LiveData<List<WorkInfo>>, Observer<List<WorkInfo>>>>()
 
-        @Volatile
         private var subscription: Disposable? = null
 
         fun start() {
+            runOnMainThread { startObserving() }
+        }
+
+        private fun startObserving() {
             if (subscription != null) return
             subscription =
                 repository
@@ -69,7 +76,8 @@ class OperationReconciler
                         { operations ->
                             operations
                                 .filter {
-                                    it.state == OperationState.RUNNING ||
+                                    it.state == OperationState.QUEUED ||
+                                        it.state == OperationState.RUNNING ||
                                         it.state == OperationState.PAUSED_OR_STALLED
                                 }.forEach { observeWorkInfo(it) }
                         },
@@ -80,9 +88,9 @@ class OperationReconciler
         }
 
         fun stop() {
-            subscription?.dispose()
-            subscription = null
-            synchronized(workInfoObservers) {
+            runOnMainThread {
+                subscription?.dispose()
+                subscription = null
                 workInfoObservers.values.forEach { (liveData, observer) ->
                     liveData.removeObserver(observer)
                 }
@@ -90,11 +98,23 @@ class OperationReconciler
             }
         }
 
+        private fun runOnMainThread(action: () -> Unit) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                action()
+            } else {
+                mainHandler.post(action)
+            }
+        }
+
+        private fun removeObserver(workId: String) {
+            workInfoObservers.remove(workId)?.let { (liveData, observer) ->
+                liveData.removeObserver(observer)
+            }
+        }
+
         private fun observeWorkInfo(operation: OperationEntity) {
             val workId = operation.workId ?: return
-            synchronized(workInfoObservers) {
-                if (workInfoObservers.containsKey(workId)) return
-            }
+            if (workInfoObservers.containsKey(workId)) return
             val uniqueName =
                 when (operation.type) {
                     OperationType.COPY,
@@ -117,70 +137,110 @@ class OperationReconciler
             val observer =
                 Observer<List<WorkInfo>> { workInfos ->
                     val workInfo =
-                        workInfos.firstOrNull { it.id.toString() == workId } ?: return@Observer
+                        workInfos.firstOrNull { it.id.toString() == workId }
+                    if (workInfo == null) {
+                        scope.launch {
+                            try {
+                                reconcileMissingQueuedOperation(
+                                    operation.operationId,
+                                    workId,
+                                    System.currentTimeMillis(),
+                                )
+                            } catch (exception: CancellationException) {
+                                throw exception
+                            } catch (exception: Exception) {
+                                log.error("Unable to reconcile missing queued operation {}", operation.operationId, exception)
+                            }
+                        }
+                        return@Observer
+                    }
                     if (!workInfo.state.isFinished) return@Observer
+                    val registration = checkNotNull(workInfoObservers[workId])
+                    liveData.removeObserver(registration.second)
                     scope.launch {
-                        reconcile(operation, workInfo)
-                        synchronized(workInfoObservers) {
-                            workInfoObservers.remove(workId)?.let { (storedLiveData, storedObserver) ->
-                                storedLiveData.removeObserver(storedObserver)
+                        try {
+                            reconcile(operation.operationId, workId)
+                        } catch (exception: CancellationException) {
+                            throw exception
+                        } catch (exception: Exception) {
+                            log.error("Unable to reconcile operation {}", operation.operationId, exception)
+                        } finally {
+                            withContext(Dispatchers.Main) {
+                                if (workInfoObservers[workId] === registration) {
+                                    removeObserver(workId)
+                                }
                             }
                         }
                     }
                 }
-            synchronized(workInfoObservers) {
-                workInfoObservers[workId] = liveData to observer
-            }
+            workInfoObservers[workId] = liveData to observer
             liveData.observeForever(observer)
         }
 
-        private suspend fun reconcile(
-            operation: OperationEntity,
-            workInfo: WorkInfo,
+        internal suspend fun reconcile(
+            operationId: String,
+            workId: String,
         ) {
-            when (workInfo.state) {
-                WorkInfo.State.SUCCEEDED -> {
-                    if (repository.finishOperation(operation.operationId, OperationState.SUCCEEDED)) {
-                        OperationNotificationController(applicationContext, operation).cancelNotification()
-                    }
+            OperationExecutionGuard.withOperation(operationId) {
+                val operation = repository.getOperation(operationId) ?: return@withOperation
+                if (
+                    operation.workId != workId ||
+                    operation.state !in setOf(OperationState.RUNNING, OperationState.PAUSED_OR_STALLED)
+                ) {
+                    return@withOperation
                 }
-                WorkInfo.State.CANCELLED -> {
-                    if (operation.cancellationRequested && repository.markCancelled(operation.operationId)) {
-                        if (!cleanupCredentials(operation)) {
-                            log.warn("Interrupted cancelled operation {} retained credentials", operation.operationId)
-                        }
-                        OperationNotificationController(applicationContext, operation).cancelNotification()
+                val credentialsCleaned = cleanupCredentials(operation)
+                val summary =
+                    if (!credentialsCleaned) {
+                        applicationContext.getString(R.string.operation_interrupted_credential_cleanup_failed)
+                    } else {
+                        applicationContext.getString(R.string.operation_interrupted)
                     }
+                val failureCode = "${operation.type.name.lowercase()}_interrupted"
+                if (
+                    repository.finishOperation(
+                        operationId,
+                        OperationState.FAILED,
+                        failureCode = failureCode,
+                        failureSummary = summary,
+                    )
+                ) {
+                    OperationNotificationController(applicationContext, operation).notifyFailure(summary)
                 }
-                WorkInfo.State.FAILED -> {
-                    val credentialsCleaned = cleanupCredentials(operation)
-                    val summary =
-                        if (!credentialsCleaned && (
-                                operation.type == OperationType.ENCRYPT ||
-                                    operation.type == OperationType.DECRYPT ||
-                                    operation.type == OperationType.EXTRACT
-                            )
-                        ) {
-                            applicationContext.getString(R.string.operation_interrupted_credential_cleanup_failed)
-                        } else {
-                            applicationContext.getString(R.string.operation_interrupted)
-                        }
-                    val failureCode = "${operation.type.name.lowercase()}_interrupted"
-                    if (
-                        repository.finishOperation(
-                            operation.operationId,
-                            OperationState.FAILED,
-                            failureCode = failureCode,
-                            failureSummary = summary,
-                        )
-                    ) {
-                        OperationNotificationController(applicationContext, operation).notifyFailure(summary)
+            }
+        }
+
+        internal suspend fun reconcileMissingQueuedOperation(
+            operationId: String,
+            workId: String,
+            now: Long = System.currentTimeMillis(),
+        ) {
+            OperationExecutionGuard.withOperation(operationId) {
+                val operation = repository.getOperation(operationId) ?: return@withOperation
+                if (
+                    operation.workId != workId ||
+                    operation.state != OperationState.QUEUED ||
+                    now - operation.updatedAt < MISSING_QUEUED_WORK_GRACE_MILLIS
+                ) {
+                    return@withOperation
+                }
+                val credentialsCleaned = cleanupCredentials(operation)
+                val summary =
+                    if (!credentialsCleaned) {
+                        applicationContext.getString(R.string.operation_interrupted_credential_cleanup_failed)
+                    } else {
+                        applicationContext.getString(R.string.operation_interrupted)
                     }
+                if (
+                    repository.finishOperation(
+                        operationId,
+                        OperationState.FAILED,
+                        failureCode = "${operation.type.name.lowercase()}_enqueue_interrupted",
+                        failureSummary = summary,
+                    )
+                ) {
+                    OperationNotificationController(applicationContext, operation).notifyFailure(summary)
                 }
-                WorkInfo.State.ENQUEUED,
-                WorkInfo.State.RUNNING,
-                WorkInfo.State.BLOCKED,
-                -> Unit
             }
         }
 
@@ -204,6 +264,8 @@ class OperationReconciler
         }
 
         companion object {
+            internal const val MISSING_QUEUED_WORK_GRACE_MILLIS = 2 * 60 * 1000L
+
             private val log = LoggerFactory.getLogger(OperationReconciler::class.java)
         }
     }

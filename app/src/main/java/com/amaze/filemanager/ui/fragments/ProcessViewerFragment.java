@@ -74,6 +74,7 @@ import io.reactivex.schedulers.Schedulers;
 
 public class ProcessViewerFragment extends Fragment {
   private static final Logger LOG = LoggerFactory.getLogger(ProcessViewerFragment.class);
+  private static final String STATE_SELECTED_OPERATION_ID = "selected_operation_id";
 
   private boolean isInitialized = false;
   private MainActivity mainActivity;
@@ -99,9 +100,11 @@ public class ProcessViewerFragment extends Fragment {
 
     mainActivity = (MainActivity) getActivity();
     requestedOperationId =
-        getArguments() == null
-            ? null
-            : getArguments().getString(OperationNotificationController.EXTRA_OPERATION_ID);
+        savedInstanceState != null
+            ? savedInstanceState.getString(STATE_SELECTED_OPERATION_ID)
+            : getArguments() == null
+                ? null
+                : getArguments().getString(OperationNotificationController.EXTRA_OPERATION_ID);
     isInitialized = false;
     lineData.clearValues();
     displayedSamples = new ArrayList<>();
@@ -153,6 +156,14 @@ public class ProcessViewerFragment extends Fragment {
   public void onPause() {
     super.onPause();
     disposeOperationSubscriptions();
+  }
+
+  @Override
+  public void onSaveInstanceState(@NonNull Bundle outState) {
+    super.onSaveInstanceState(outState);
+    outState.putString(
+        STATE_SELECTED_OPERATION_ID,
+        displayedOperationId == null ? requestedOperationId : displayedOperationId);
   }
 
   @Override
@@ -267,8 +278,7 @@ public class ProcessViewerFragment extends Fragment {
           public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
             if (updatingOperationSelector || position >= visibleOperations.size()) return;
             OperationEntity selected = visibleOperations.get(position);
-            if (selected.getOperationId().equals(displayedOperationId)
-                && requestedOperationId == null) {
+            if (selected.getOperationId().equals(displayedOperationId)) {
               return;
             }
             requestedOperationId = selected.getOperationId();
@@ -436,6 +446,7 @@ public class ProcessViewerFragment extends Fragment {
 
     boolean canCancel = !state.isTerminal() && !operation.getCancellationRequested();
     binding.deleteButton.setVisibility(canCancel ? View.VISIBLE : View.GONE);
+    binding.deleteButton.setEnabled(canCancel);
     binding.deleteButton.setOnClickListener(
         canCancel ? view -> cancelOperation(operation.getOperationId()) : null);
   }

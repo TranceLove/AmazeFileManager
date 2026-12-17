@@ -48,33 +48,33 @@ object StoragePermissionHelper {
         }
 
         // Ensure that an activity that has the dialog is launched
-        ActivityScenario.launch(MainActivity::class.java)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
+            val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
-        val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            val amazeResources = context.packageManager.getResourcesForApplication(context.packageName)
+            val grantPermissionHeader = amazeResources.getString(R.string.grantper)
 
-        val amazeResources = context.packageManager.getResourcesForApplication(context.packageName)
-        val grantPermissionHeader = amazeResources.getString(R.string.grantper)
+            if (device.hasObject(By.text(grantPermissionHeader))) {
+                // First press Amaze's grant button
+                onView(withText(R.string.grant)).perform(click())
 
-        if (device.hasObject(By.text(grantPermissionHeader))) {
-            // First press Amaze's grant button
-            onView(withText(R.string.grant)).perform(click())
+                // Identifier names are taken here:
+                // https://cs.android.com/android/platform/superproject/+/master:packages/apps/Settings/res/values/strings.xml
+                val resources = context.packageManager.getResourcesForApplication("com.android.settings")
+                val resId =
+                    resources.getIdentifier(
+                        "permit_manage_external_storage",
+                        "string",
+                        "com.android.settings",
+                    )
+                val permitManageExternalStorage = resources.getString(resId)
 
-            // Identifier names are taken here:
-            // https://cs.android.com/android/platform/superproject/+/master:packages/apps/Settings/res/values/strings.xml
-            val resources = context.packageManager.getResourcesForApplication("com.android.settings")
-            val resId =
-                resources.getIdentifier(
-                    "permit_manage_external_storage",
-                    "string",
-                    "com.android.settings",
-                )
-            val permitManageExternalStorage = resources.getString(resId)
-
-            val grantToggle =
-                device.findObject(UiSelector().textMatches("(?i)$permitManageExternalStorage"))
-            grantToggle.click()
-            device.pressBack()
+                val grantToggle =
+                    device.findObject(UiSelector().textMatches("(?i)$permitManageExternalStorage"))
+                grantToggle.click()
+                device.pressBack()
+            }
         }
     }
 }
