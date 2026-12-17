@@ -56,6 +56,9 @@ public class CloudStreamSource extends RandomAccessStream {
    * somehow the buffer size to be equal with http server's buffer size which is 8192.
    */
   public void open() throws IOException {
+    if (inputStream == null) {
+      throw new IOException("Input stream is not available.");
+    }
     if (fp > 0) {
       fp = inputStream.skip(fp);
     }

@@ -20,7 +20,7 @@
 
 package com.amaze.filemanager.fileoperations.filesystem.cloud;
 
-import static android.os.Build.VERSION_CODES.KITKAT;
+import static android.os.Build.VERSION_CODES.M;
 import static android.os.Build.VERSION_CODES.P;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -40,7 +40,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.annotation.Config;
 
-import com.amaze.filemanager.fileoperations.shadows.ShadowMultiDex;
+import com.amaze.filemanager.shadows.ShadowMultiDex;
 
 import android.os.Environment;
 
@@ -50,7 +50,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 @RunWith(AndroidJUnit4.class)
 @Config(
     shadows = {ShadowMultiDex.class},
-    sdk = {KITKAT, P})
+    sdk = {M, P})
 public class CloudStreamSourceTest {
   private CloudStreamSource cs;
   private String testFilePath;
@@ -71,7 +71,7 @@ public class CloudStreamSourceTest {
   }
 
   @After
-  public void tearDown() {
+  public void tearDown() throws IOException {
     if (cs != null) cs.close();
   }
 
@@ -226,7 +226,7 @@ public class CloudStreamSourceTest {
    * from the file is unavailable
    */
   @Test
-  public void close() {
+  public void close() throws IOException {
     cs.close();
 
     int n = -1;

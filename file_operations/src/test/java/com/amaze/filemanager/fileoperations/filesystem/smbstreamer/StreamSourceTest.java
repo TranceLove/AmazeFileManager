@@ -37,8 +37,8 @@ import org.junit.runner.RunWith;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
 
-import com.amaze.filemanager.fileoperations.shadows.ShadowMultiDex;
-import com.amaze.filemanager.fileoperations.shadows.jcifs.smb.ShadowSmbFile;
+import com.amaze.filemanager.shadows.ShadowMultiDex;
+import com.amaze.filemanager.shadows.jcifs.smb.ShadowSmbFile;
 
 import android.os.Environment;
 
