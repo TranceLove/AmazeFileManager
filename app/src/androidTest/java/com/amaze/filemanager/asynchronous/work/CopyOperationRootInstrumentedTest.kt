@@ -20,13 +20,24 @@
 
 package com.amaze.filemanager.asynchronous.work
 
+import android.app.NotificationManager
+import androidx.lifecycle.Observer
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import com.amaze.filemanager.application.AppConfig
+import com.amaze.filemanager.database.OperationRepository
 import com.amaze.filemanager.database.models.operations.ConflictSetting
 import com.amaze.filemanager.database.models.operations.CopyRequest
 import com.amaze.filemanager.database.models.operations.OperationSource
+import com.amaze.filemanager.database.models.operations.OperationState
 import com.amaze.filemanager.fileoperations.filesystem.OpenMode
 import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,6 +47,72 @@ import java.io.File
 import java.util.UUID
 
 class CopyOperationRootInstrumentedTest {
+    @Test
+    fun rootCopyAndMoveRunThroughWorkManagerWorker(): Unit =
+        runBlocking {
+            assumeTrue("Root access is required for this emulator test.", Shell.su("true").exec().code == 0)
+            val app = ApplicationProvider.getApplicationContext<AppConfig>()
+            val repository = OperationRepository(app.operationDatabase)
+            val workManager = WorkManager.getInstance(app)
+            val fixtureId = UUID.randomUUID().toString()
+            val rootDirectory = "/data/local/tmp/amaze-copy-worker-$fixtureId"
+            val copySource = File(app.cacheDir, "root-worker-copy-$fixtureId.txt")
+            val moveSource = File(app.cacheDir, "root-worker-move-$fixtureId.txt")
+            val copiedContents = "root worker copied contents"
+            val movedContents = "root worker moved contents"
+            val rootSetup = Shell.su("mkdir -p '$rootDirectory/copy' '$rootDirectory/move'").exec()
+            assertEquals(rootSetup.err.toString(), 0, rootSetup.code)
+            val operationIds = mutableListOf<String>()
+            val scheduler =
+                CopyOperationScheduler(repository) { name, request ->
+                    workManager.enqueueOperation(name, request)
+                }
+
+            try {
+                copySource.writeText(copiedContents)
+                val copyOperationId =
+                    scheduler.enqueueCopy(
+                        rootRequest(copySource, "$rootDirectory/copy", move = false),
+                        copySource.name,
+                    )
+                operationIds.add(copyOperationId)
+
+                assertEquals(WorkInfo.State.SUCCEEDED, awaitFinishedWork(workManager, repository, copyOperationId))
+                assertEquals(OperationState.SUCCEEDED, repository.getOperation(copyOperationId)?.state)
+                assertEquals(copiedContents, rootFileContents("$rootDirectory/copy/${copySource.name}"))
+                assertTrue(copySource.exists())
+
+                moveSource.writeText(movedContents)
+                val moveOperationId =
+                    scheduler.enqueueCopy(
+                        rootRequest(moveSource, "$rootDirectory/move", move = true),
+                        moveSource.name,
+                    )
+                operationIds.add(moveOperationId)
+
+                assertEquals(WorkInfo.State.SUCCEEDED, awaitFinishedWork(workManager, repository, moveOperationId))
+                assertEquals(OperationState.SUCCEEDED, repository.getOperation(moveOperationId)?.state)
+                assertEquals(movedContents, rootFileContents("$rootDirectory/move/${moveSource.name}"))
+                assertFalse(moveSource.exists())
+            } finally {
+                operationIds.forEach { operationId ->
+                    repository.getOperation(operationId)?.let { operation ->
+                        app.getSystemService(NotificationManager::class.java).cancel(operation.notificationId)
+                    }
+                    withContext(Dispatchers.IO) {
+                        app.operationDatabase.openHelper.writableDatabase.execSQL(
+                            "DELETE FROM file_operations WHERE operation_id = ?",
+                            arrayOf(operationId),
+                        )
+                    }
+                }
+                copySource.delete()
+                moveSource.delete()
+                val cleanup = Shell.su("rm -rf '$rootDirectory'").exec()
+                assertEquals(cleanup.err.toString(), 0, cleanup.code)
+            }
+        }
+
     @Test
     fun rootCopyAndMoveRunThroughCopyWorkerRunner(): Unit =
         runBlocking {
@@ -80,6 +157,28 @@ class CopyOperationRootInstrumentedTest {
                 assertEquals(cleanup.err.toString(), 0, cleanup.code)
             }
         }
+
+    private suspend fun awaitFinishedWork(
+        workManager: WorkManager,
+        repository: OperationRepository,
+        operationId: String,
+    ): WorkInfo.State {
+        val workId = UUID.fromString(requireNotNull(repository.getOperation(operationId)?.workId))
+        val work = workManager.getWorkInfoByIdLiveData(workId)
+        val finished = CompletableDeferred<WorkInfo.State>()
+        val observer =
+            Observer<WorkInfo?> { info ->
+                if (info?.state?.isFinished == true) {
+                    finished.complete(info.state)
+                }
+            }
+        withContext(Dispatchers.Main) { work.observeForever(observer) }
+        return try {
+            withTimeout(TIMEOUT_MILLIS) { finished.await() }
+        } finally {
+            withContext(Dispatchers.Main) { work.removeObserver(observer) }
+        }
+    }
 
     private fun rootRequest(
         source: File,
@@ -128,5 +227,9 @@ class CopyOperationRootInstrumentedTest {
         override suspend fun isCancellationRequested(): Boolean = false
 
         override suspend fun throwIfCancellationRequested() = Unit
+    }
+
+    private companion object {
+        const val TIMEOUT_MILLIS = 60_000L
     }
 }

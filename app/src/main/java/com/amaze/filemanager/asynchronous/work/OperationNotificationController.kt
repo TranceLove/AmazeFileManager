@@ -62,17 +62,17 @@ class OperationNotificationController(
 
     override suspend fun updateProgress(progress: OperationProgress) {
         this.progress = progress
-        notificationManager.notify(operation.notificationId, buildNotification())
+        notifyIfEnabled(buildNotification())
     }
 
     override suspend fun markStalled() {
         stalled = true
-        notificationManager.notify(operation.notificationId, buildNotification())
+        notifyIfEnabled(buildNotification())
     }
 
     override suspend fun markResumed() {
         stalled = false
-        notificationManager.notify(operation.notificationId, buildNotification())
+        notifyIfEnabled(buildNotification())
     }
 
     fun cancelNotification() {
@@ -129,7 +129,13 @@ class OperationNotificationController(
                 .setContentIntent(contentIntent)
                 .setAutoCancel(true)
         NotificationConstants.setMetadata(applicationContext, builder, NotificationConstants.TYPE_NORMAL)
-        notificationManager.notify(operation.notificationId, builder.build())
+        notifyIfEnabled(builder.build())
+    }
+
+    private fun notifyIfEnabled(notification: android.app.Notification) {
+        if (notificationManager.areNotificationsEnabled()) {
+            notificationManager.notify(operation.notificationId, notification)
+        }
     }
 
     private fun buildNotification(): android.app.Notification {
