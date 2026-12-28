@@ -17,6 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
+
 package com.amaze.filemanager.ui.fragments
 
 import android.animation.ArgbEvaluator
@@ -106,7 +107,9 @@ class TabFragment : Fragment() {
         get() = viewModel.getFragments()
 
     override fun onCreateView(
-        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
     ): View {
         viewBinding = TabfragmentBinding.inflate(inflater, container, false)
         fragmentManager = childFragmentManager
@@ -192,7 +195,7 @@ class TabFragment : Fragment() {
     colorDrawable.setColor(Color.parseColor(MainActivity.currentTab==1 ?
             ThemedActivity.skinTwo : ThemedActivity.skin));
     mainActivity.updateViews(colorDrawable);
-    */
+     */
         return viewBinding.root
     }
 
@@ -219,16 +222,16 @@ class TabFragment : Fragment() {
                             Tab(
                                 i,
                                 fragment.currentPath,
-                                fragment.mainFragmentViewModel!!.home
-                            )
+                                fragment.mainFragmentViewModel!!.home,
+                            ),
                         )
                     } else {
                         tabHandler.update(
                             Tab(
                                 i,
                                 fragment.mainFragmentViewModel!!.home,
-                                fragment.mainFragmentViewModel!!.home
-                            )
+                                fragment.mainFragmentViewModel!!.home,
+                            ),
                         )
                     }
                 }
@@ -269,11 +272,11 @@ class TabFragment : Fragment() {
         override fun onPageScrolled(
             position: Int,
             positionOffset: Float,
-            positionOffsetPixels: Int
+            positionOffsetPixels: Int,
         ) {
             val mainFragment = requireMainActivity().currentMainFragment
             if (mainFragment == null || mainFragment.mainFragmentViewModel == null || mainFragment.mainActivity!!.listItemSelected) {
-                return  // we do not want to update toolbar colors when ActionMode is activated
+                return // we do not want to update toolbar colors when ActionMode is activated
             }
 
             // Ensure adapter and its data are valid before proceeding
@@ -349,7 +352,10 @@ class TabFragment : Fragment() {
         }
     }
 
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+    override fun onViewCreated(
+        view: View,
+        savedInstanceState: Bundle?,
+    ) {
         super.onViewCreated(view, savedInstanceState)
         initViews()
     }
@@ -357,10 +363,14 @@ class TabFragment : Fragment() {
     private inner class ScreenSlidePagerAdapter(fragment: Fragment) :
         FragmentStateAdapter(fragment) {
         override fun getItemCount(): Int = viewModel.getFragments().size
+
         override fun createFragment(position: Int): Fragment = viewModel.getFragment(position)
     }
 
-    private fun addNewTab(num: Int, path: String) {
+    private fun addNewTab(
+        num: Int,
+        path: String,
+    ) {
         addTab(Tab(num, path, path), "", false)
     }
 
@@ -371,7 +381,10 @@ class TabFragment : Fragment() {
      * @param addTab whether new tabs should be added to ui or just change values in database
      * @param hideFabInCurrentMainFragment whether the FAB should be hidden in the current [     ]
      */
-    fun refactorDrawerStorages(addTab: Boolean, hideFabInCurrentMainFragment: Boolean) {
+    fun refactorDrawerStorages(
+        addTab: Boolean,
+        hideFabInCurrentMainFragment: Boolean,
+    ) {
         val tabHandler = TabHandler.getInstance()
         val tab1 = tabHandler.findTab(1)
         val tab2 = tabHandler.findTab(2)
@@ -415,7 +428,11 @@ class TabFragment : Fragment() {
         }
     }
 
-    private fun addTab(tab: Tab, path: String?, hideFabInTab: Boolean) {
+    private fun addTab(
+        tab: Tab,
+        path: String?,
+        hideFabInTab: Boolean,
+    ) {
         val main = MainFragment()
         val b = Bundle()
 
@@ -437,12 +454,19 @@ class TabFragment : Fragment() {
     }
 
     val currentTabFragment: Fragment?
-        get() = if (viewModel.getFragments().size == 2) viewModel.getFragment(viewPager.currentItem)
-        else null
+        get() =
+            if (viewModel.getFragments().size == 2) {
+                viewModel.getFragment(viewPager.currentItem)
+            } else {
+                null
+            }
 
     fun getFragmentAtIndex(pos: Int): Fragment? {
-        return if (viewModel.getFragments().size == 2 && pos < 2) viewModel.getFragment(pos)
-        else null
+        return if (viewModel.getFragments().size == 2 && pos < 2) {
+            viewModel.getFragment(pos)
+        } else {
+            null
+        }
     }
 
     // updating indicator color as per the current viewpager tab
@@ -468,11 +492,14 @@ class TabFragment : Fragment() {
                 mainFragment.mainFragmentViewModel!!.openMode,
                 mainFragment.mainFragmentViewModel!!.folderCount,
                 mainFragment.mainFragmentViewModel!!.fileCount,
-                mainFragment
+                mainFragment,
             )
     }
 
-    fun initLeftRightAndTopDragListeners(destroy: Boolean, shouldInvokeLeftAndRight: Boolean) {
+    fun initLeftRightAndTopDragListeners(
+        destroy: Boolean,
+        shouldInvokeLeftAndRight: Boolean,
+    ) {
         if (shouldInvokeLeftAndRight) {
             initLeftAndRightDragListeners(destroy)
         }
@@ -509,7 +536,8 @@ class TabFragment : Fragment() {
                         }
                         viewPager.setCurrentItem(0, true)
                     }
-                })
+                },
+            )
             rightPlaceholder.setOnDragListener(
                 TabFragmentSideDragListener {
                     if (viewPager.currentItem == 0) {
@@ -519,7 +547,8 @@ class TabFragment : Fragment() {
                         }
                         viewPager.setCurrentItem(1, true)
                     }
-                })
+                },
+            )
             dragToTrash.setOnDragListener(
                 DragToTrashListener(
                     {
@@ -528,21 +557,22 @@ class TabFragment : Fragment() {
                                 requireContext(),
                                 requireMainActivity(),
                                 mainFragment.adapter.checkedItems,
-                                requireMainActivity().appTheme
+                                requireMainActivity().appTheme,
                             )
                         } else {
                             AppConfig.toast(
                                 requireContext(),
-                                getString(R.string.operation_unsuccesful)
+                                getString(R.string.operation_unsuccesful),
                             )
                         }
                     },
                     {
                         dragToTrash.performHapticFeedback(
                             HapticFeedbackConstants.LONG_PRESS,
-                            HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                            HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING,
                         )
-                    })
+                    },
+                ),
             )
         }
     }

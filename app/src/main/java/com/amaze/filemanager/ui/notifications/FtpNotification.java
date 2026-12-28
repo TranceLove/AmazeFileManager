@@ -53,12 +53,13 @@ public class FtpNotification {
       Context context, @StringRes int contentTitleRes, String contentText, boolean noStopButton) {
     Intent notificationIntent = new Intent(context, MainActivity.class);
     notificationIntent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-    PendingIntent contentIntent = new NavDeepLinkBuilder(context)
+    PendingIntent contentIntent =
+        new NavDeepLinkBuilder(context)
             .setGraph(R.navigation.main_navigation)
             .setDestination(R.id.main_ftp_server_fragment)
             .setComponentName(MainActivity.class)
             .createPendingIntent();
-        //PendingIntent.getActivity(context, 0, notificationIntent, getPendingIntentFlag(0));
+    // PendingIntent.getActivity(context, 0, notificationIntent, getPendingIntentFlag(0));
 
     long when = System.currentTimeMillis();
 

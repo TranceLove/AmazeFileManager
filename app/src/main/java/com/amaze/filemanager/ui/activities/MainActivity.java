@@ -126,7 +126,6 @@ import com.amaze.filemanager.ui.fragments.ProcessViewerFragment;
 import com.amaze.filemanager.ui.fragments.TabFragment;
 import com.amaze.filemanager.ui.fragments.data.MainFragmentViewModel;
 import com.amaze.filemanager.ui.fragments.preferencefragments.PreferencesConstants;
-import com.amaze.filemanager.ui.theme.AppTheme;
 import com.amaze.filemanager.ui.views.CustomZoomFocusChange;
 import com.amaze.filemanager.ui.views.appbar.AppBar;
 import com.amaze.filemanager.ui.views.drawer.Drawer;
@@ -149,7 +148,6 @@ import com.leinardi.android.speeddial.FabWithLabelView;
 import com.leinardi.android.speeddial.SpeedDialActionItem;
 import com.leinardi.android.speeddial.SpeedDialOverlayLayout;
 import com.leinardi.android.speeddial.SpeedDialView;
-import com.readystatesoftware.systembartint.SystemBarTintManager;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
@@ -806,7 +804,7 @@ public class MainActivity extends PermissionsActivity
           isCompressedOpen = false;
           finish();
         } else {
-//          super.onBackPressed();
+          //          super.onBackPressed();
           supportInvalidateOptionsMenu();
           showFab();
         }
@@ -2346,117 +2344,115 @@ public class MainActivity extends PermissionsActivity
       // Handle action buttons
       executeWithMainFragment(
           mainFragment -> {
-            if(item.getItemId() == R.id.home) {
+            if (item.getItemId() == R.id.home) {
               mainFragment.home();
-            } else if(item.getItemId() == R.id.history) {
+            } else if (item.getItemId() == R.id.history) {
               HistoryDialog.showHistoryDialog(activity, mainFragment);
-            } else if(item.getItemId() == R.id.sethome) {
+            } else if (item.getItemId() == R.id.sethome) {
               if (mainFragment.getMainFragmentViewModel().getOpenMode() != OpenMode.FILE
-                      && mainFragment.getMainFragmentViewModel().getOpenMode() != OpenMode.ROOT) {
+                  && mainFragment.getMainFragmentViewModel().getOpenMode() != OpenMode.ROOT) {
                 Toast.makeText(activity, R.string.not_allowed, Toast.LENGTH_SHORT).show();
               }
               final MaterialDialog dialog =
-                      GeneralDialogCreation.showBasicDialog(
-                              activity,
-                              R.string.question_set_path_as_home,
-                              R.string.set_as_home,
-                              R.string.yes,
-                              R.string.no);
+                  GeneralDialogCreation.showBasicDialog(
+                      activity,
+                      R.string.question_set_path_as_home,
+                      R.string.set_as_home,
+                      R.string.yes,
+                      R.string.no);
               dialog
-                      .getActionButton(DialogAction.POSITIVE)
-                      .setOnClickListener(
-                              (v) -> {
-                                mainFragment
-                                        .getMainFragmentViewModel()
-                                        .setHome(mainFragment.getCurrentPath());
-                                updatePaths(mainFragment.getMainFragmentViewModel().getNo());
-                                dialog.dismiss();
-                              });
+                  .getActionButton(DialogAction.POSITIVE)
+                  .setOnClickListener(
+                      (v) -> {
+                        mainFragment
+                            .getMainFragmentViewModel()
+                            .setHome(mainFragment.getCurrentPath());
+                        updatePaths(mainFragment.getMainFragmentViewModel().getNo());
+                        dialog.dismiss();
+                      });
               dialog.show();
-            } else if(item.getItemId() == R.id.exit) {
+            } else if (item.getItemId() == R.id.exit) {
               finish();
-            } else if(item.getItemId() == R.id.sortby) {
+            } else if (item.getItemId() == R.id.sortby) {
               GeneralDialogCreation.showSortDialog(mainFragment, getAppTheme(), getPrefs());
-            } else if(item.getItemId() == R.id.dsort) {
+            } else if (item.getItemId() == R.id.dsort) {
               String[] sort = getResources().getStringArray(R.array.directorysortmode);
               MaterialDialog.Builder builder = new MaterialDialog.Builder(activity);
               builder.theme(getAppTheme().getMaterialDialogTheme());
               builder.title(R.string.directorysort);
               int current =
-                      Integer.parseInt(
-                              getPrefs()
-                                      .getString(PreferencesConstants.PREFERENCE_DIRECTORY_SORT_MODE, "0"));
+                  Integer.parseInt(
+                      getPrefs()
+                          .getString(PreferencesConstants.PREFERENCE_DIRECTORY_SORT_MODE, "0"));
 
               builder
-                      .items(sort)
-                      .itemsCallbackSingleChoice(
-                              current,
-                              (dialog1, view, which, text) -> {
-                                getPrefs()
-                                        .edit()
-                                        .putString(
-                                                PreferencesConstants.PREFERENCE_DIRECTORY_SORT_MODE, "" + which)
-                                        .commit();
-                                mainFragment
-                                        .getMainFragmentViewModel()
-                                        .initSortModes(
-                                                SortHandler.getSortType(
-                                                        activity,
-                                                        mainFragment.getMainFragmentViewModel().getCurrentPath()),
-                                                getPrefs());
-                                mainFragment.updateList(false);
-                                dialog1.dismiss();
-                                return true;
-                              });
+                  .items(sort)
+                  .itemsCallbackSingleChoice(
+                      current,
+                      (dialog1, view, which, text) -> {
+                        getPrefs()
+                            .edit()
+                            .putString(
+                                PreferencesConstants.PREFERENCE_DIRECTORY_SORT_MODE, "" + which)
+                            .commit();
+                        mainFragment
+                            .getMainFragmentViewModel()
+                            .initSortModes(
+                                SortHandler.getSortType(
+                                    activity,
+                                    mainFragment.getMainFragmentViewModel().getCurrentPath()),
+                                getPrefs());
+                        mainFragment.updateList(false);
+                        dialog1.dismiss();
+                        return true;
+                      });
               builder.build().show();
-            } else if(item.getItemId() == R.id.hiddenitems) {
+            } else if (item.getItemId() == R.id.hiddenitems) {
               HiddenFilesDialog.showHiddenDialog(activity, mainFragment);
-            } else if(item.getItemId() == R.id.view) {
+            } else if (item.getItemId() == R.id.view) {
               int pathLayout =
-                      activity.dataUtils.getListOrGridForPath(
-                              mainFragment.getCurrentPath(), DataUtils.LIST);
+                  activity.dataUtils.getListOrGridForPath(
+                      mainFragment.getCurrentPath(), DataUtils.LIST);
               if (mainFragment.getMainFragmentViewModel().isList()) {
                 if (pathLayout == DataUtils.LIST) {
                   AppConfig.getInstance()
-                          .runInBackground(
-                                  () -> {
-                                    activity.utilsHandler.removeFromDatabase(
-                                            new OperationData(
-                                                    UtilsHandler.Operation.LIST, mainFragment.getCurrentPath()));
-                                  });
+                      .runInBackground(
+                          () -> {
+                            activity.utilsHandler.removeFromDatabase(
+                                new OperationData(
+                                    UtilsHandler.Operation.LIST, mainFragment.getCurrentPath()));
+                          });
                 }
                 activity.utilsHandler.saveToDatabase(
-                        new OperationData(
-                                UtilsHandler.Operation.GRID, mainFragment.getCurrentPath()));
+                    new OperationData(UtilsHandler.Operation.GRID, mainFragment.getCurrentPath()));
 
                 activity.dataUtils.setPathAsGridOrList(
-                        mainFragment.getCurrentPath(), DataUtils.GRID);
+                    mainFragment.getCurrentPath(), DataUtils.GRID);
               } else {
                 if (pathLayout == DataUtils.GRID) {
                   AppConfig.getInstance()
-                          .runInBackground(
-                                  () -> {
-                                    activity.utilsHandler.removeFromDatabase(
-                                            new OperationData(
-                                                    UtilsHandler.Operation.GRID, mainFragment.getCurrentPath()));
-                                  });
+                      .runInBackground(
+                          () -> {
+                            activity.utilsHandler.removeFromDatabase(
+                                new OperationData(
+                                    UtilsHandler.Operation.GRID, mainFragment.getCurrentPath()));
+                          });
                 }
 
                 activity.utilsHandler.saveToDatabase(
-                        new OperationData(
-                                UtilsHandler.Operation.LIST, mainFragment.getCurrentPath()));
+                    new OperationData(UtilsHandler.Operation.LIST, mainFragment.getCurrentPath()));
 
                 activity.dataUtils.setPathAsGridOrList(
-                        mainFragment.getCurrentPath(), DataUtils.LIST);
+                    mainFragment.getCurrentPath(), DataUtils.LIST);
               }
               mainFragment.switchView();
-            } else if(item.getItemId() == R.id.extract) {
+            } else if (item.getItemId() == R.id.extract) {
               Fragment fragment1 = getFragmentAtFrame();
               if (fragment1 instanceof CompressedExplorerFragment) {
                 activity.mainActivityHelper.extractFile(
-                        ((CompressedExplorerFragment) fragment1).compressedFile);
+                    ((CompressedExplorerFragment) fragment1).compressedFile);
               }
-            } else if(item.getItemId() == R.id.search) {
+            } else if (item.getItemId() == R.id.search) {
               getAppbar().getSearchView().revealSearchView();
             }
             return null;

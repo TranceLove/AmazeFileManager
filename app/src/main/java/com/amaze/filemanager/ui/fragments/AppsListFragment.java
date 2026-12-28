@@ -321,13 +321,14 @@ public class AppsListFragment extends Fragment
 
     @Override
     public boolean onMenuItemSelected(@NonNull MenuItem item) {
-      if(item.getItemId() == R.id.sort) {
+      if (item.getItemId() == R.id.sort) {
         fragment.showSortDialog(((MainActivity) fragment.requireActivity()).getAppTheme());
         return true;
-      } else if(item.getItemId() == R.id.exit) {
+      } else if (item.getItemId() == R.id.exit) {
         fragment.requireActivity().finish();
         return true;
-      } if(item.getItemId() == R.id.checkbox_system_apps) {
+      }
+      if (item.getItemId() == R.id.checkbox_system_apps) {
         item.setChecked(!item.isChecked());
         fragment.adapter.setData(fragment.appDataParcelableList, item.isChecked());
         fragment.showSystemApps = item.isChecked();

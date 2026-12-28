@@ -53,5 +53,4 @@ open class PreferenceActivity : BasicActivity() {
                     PreferencesConstants.PREFERENCE_CURRENT_TAB,
                     PreferenceUtils.DEFAULT_CURRENT_TAB,
                 )
-
 }

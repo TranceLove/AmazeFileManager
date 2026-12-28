@@ -101,12 +101,7 @@ import androidx.navigation.NavController;
 import androidx.navigation.fragment.NavHostFragment;
 import androidx.navigation.ui.NavigationUI;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
-
-  private static final Logger LOG = LoggerFactory.getLogger(Drawer.class);
 
   public static final int STORAGES_GROUP = 0,
       SERVERS_GROUP = 1,
@@ -126,7 +121,7 @@ public class Drawer implements NavigationView.OnNavigationItemSelectedListener {
   private volatile int phoneStorageCount =
       0; // number of storage available (internal/external/otg etc)
   private boolean isDrawerLocked = false;
-//  private FragmentTransaction pending_fragmentTransaction;
+  //  private FragmentTransaction pending_fragmentTransaction;
   private PendingPath pendingPath;
   private String firstPath = null, secondPath = null;
 
